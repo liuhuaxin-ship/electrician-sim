@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><title>electrician-sim 自检</title></head>
+<body>
+<h1>electrician-sim 核心逻辑自检</h1>
+<p id="summary">运行中…</p>
+<pre id="out" style="white-space:pre-wrap;font:12px/1.5 Consolas,monospace"></pre>
+<script type="module">
+import { createDefaultDevices, simulate, comparePartitions } from './sim-engine.js';
+import { TASKS, getTask, checkWiring } from './tasks.js';
+import { TERMINALS } from './components.js';
+
+const results = [];
+function check(name, cond, detail = '') { results.push({ name, pass: !!cond, detail }); }
+function closeAll(extra = {}) {
+  const d = createDefaultDevices(true);
+  for (const [k, v] of Object.entries(extra)) { if (typeof v === 'object') Object.assign(d[k], v); else d[k] = v; }
+  return d;
+}
+function adopt(devices, sim) {
+  devices.KM1.energized = sim.devices.KM1.energized;
+  devices.KM2.energized = sim.devices.KM2.energized;
+  for (const q of ['QF1', 'QF2']) if (sim.tripped?.includes(q)) devices[q].closed = false;
+  return devices;
+}
+function addWire(taskId, wire) {
+  return [...getTask(taskId).refWires.map(({ from, to, color }, i) => ({ id: 'u' + i, from, to, color })), { id: 'bad', ...wire }];
+}
+const refWires = (id) => getTask(id).refWires.map(({ from, to, color }, i) => ({ id: 'r' + i, from, to, color }));
+
+try {
+  // 0) 数据完整性
+  for (const t of TASKS) {
+    const bad = t.refWires.filter(w => !TERMINALS[w.from] || !TERMINALS[w.to]);
+    check('科目 ' + t.id + ' 参考导线端子均存在', bad.length === 0, bad.map(b => b.from + '→' + b.to).join(','));
+  }
+
+  // 1) 标准参考接线无短路 + 100 分
+  for (const t of TASKS) {
+    const sim = simulate(closeAll(), t.refWires);
+    check('参考接线无短路: ' + t.id, !sim.shortCircuit && sim.ok, sim.fault?.message || '');
+    const chk = checkWiring(t, refWires(t.id));
+    check('参考接线评分 100 且通过: ' + t.id, chk.score === 100 && chk.passed, JSON.stringify({ score: chk.score, stats: chk.stats }));
+  }
+
+  // 2) 科目一：点动
+  {
+    const t = getTask('jog'); const wires = t.refWires;
+    const d = closeAll({ SB2: { pressed: true } });
+    let s = simulate(d, wires);
+    check('点动-按下SB2: KM1吸合/电机正转/HL1亮', s.coils.KM1.active && s.motor.running && s.motor.direction === 'forward' && s.lights.HL1.lit && !s.lights.HL2.lit, JSON.stringify({ c: s.coils.KM1, m: s.motor, l: s.lights, it: s.iterations, msg: s.messages }));
+    check('点动-按下SB2: 不发散且无短路', s.ok && s.stable && !s.shortCircuit, 'iter=' + s.iterations);
+    adopt(d, s); d.SB2.pressed = false;
+    s = simulate(d, wires);
+    check('点动-松开SB2: KM1释放/电机停/HL1灭', !s.coils.KM1.active && !s.motor.running && !s.lights.HL1.lit, JSON.stringify({ c: s.coils.KM1, m: s.motor }));
+    d.SB2.pressed = true; adopt(d, s); s = simulate(d, wires);
+    d.FR.tripped = true; adopt(d, s); s = simulate(d, wires);
+    check('点动-FR脱扣: KM1不吸合', !s.coils.KM1.active && !s.motor.running, JSON.stringify(s.coils.KM1));
+  }
+
+  // 3) 科目二：自锁
+  {
+    const t = getTask('continuous'); const wires = t.refWires;
+    const d = closeAll({ SB2: { pressed: true } });
+    let s = simulate(d, wires);
+    check('自锁-按下SB2: KM1吸合/正转/HL1亮', s.coils.KM1.active && s.motor.running && s.motor.direction === 'forward' && s.lights.HL1.lit, JSON.stringify({ it: s.iterations, msg: s.messages }));
+    adopt(d, s); d.SB2.pressed = false;
+    s = simulate(d, wires);
+    check('自锁-松开SB2: KM1保持/电机继续正转', s.coils.KM1.active && s.motor.running && s.motor.direction === 'forward' && s.lights.HL1.lit, JSON.stringify({ c: s.coils.KM1, m: s.motor }));
+    adopt(d, s); d.SB1.pressed = true;
+    s = simulate(d, wires);
+    check('自锁-按下SB1: KM1释放/电机停', !s.coils.KM1.active && !s.motor.running, JSON.stringify(s.coils.KM1));
+    adopt(d, s); d.SB1.pressed = false;
+    s = simulate(d, wires);
+    check('自锁-松开SB1后保持停止', !s.coils.KM1.active && !s.motor.running, '');
+    // 重新启动后 FR 脱扣
+    d.SB2.pressed = true; s = simulate(d, wires); adopt(d, s); d.SB2.pressed = false; s = simulate(d, wires);
+    d.FR.tripped = true; s = simulate(d, wires);
+    check('自锁-FR脱扣: 95-96断开使KM1释放', !s.coils.KM1.active && !s.motor.running, JSON.stringify(s.coils.KM1));
+    d.FR.tripped = false; d.SB1.pressed = true; s = simulate(d, wires); adopt(d, s); d.SB1.pressed = false; s = simulate(d, wires);
+    check('自锁-FR复位后需重新启动', !s.coils.KM1.active, '');
+  }
+
+  // 4) 科目三：联锁正反转
+  {
+    const t = getTask('forward-reverse'); const wires = t.refWires;
+    const d = closeAll({ SB2: { pressed: true } });
+    let s = simulate(d, wires);
+    check('正反转-按SB2: KM1吸合自锁/正转/HL1亮', s.coils.KM1.active && !s.coils.KM2.active && s.motor.running && s.motor.direction === 'forward' && s.lights.HL1.lit && !s.lights.HL2.lit, JSON.stringify({ c: s.coils, m: s.motor, l: s.lights, it: s.iterations, msg: s.messages }));
+    adopt(d, s); d.SB2.pressed = false; s = simulate(d, wires); adopt(d, s);
+    check('正反转-松开SB2后KM1保持', s.coils.KM1.active && s.motor.direction === 'forward', '');
+    // KM1 吸合时按 SB3
+    d.SB3.pressed = true; s = simulate(d, wires);
+    check('互锁-KM1吸合时按SB3: KM2不吸合', !s.coils.KM2.active && s.coils.KM1.active && s.motor.direction === 'forward' && !s.shortCircuit, JSON.stringify({ c: s.coils, m: s.motor, it: s.iterations }));
+    adopt(d, s); d.SB3.pressed = false; s = simulate(d, wires); adopt(d, s);
+    // 按 SB1 停止
+    d.SB1.pressed = true; s = simulate(d, wires);
+    check('正反转-按SB1: KM1释放/电机停', !s.coils.KM1.active && !s.coils.KM2.active && !s.motor.running, JSON.stringify(s.coils));
+    adopt(d, s); d.SB1.pressed = false; s = simulate(d, wires); adopt(d, s);
+    // 按 SB3 反转
+    d.SB3.pressed = true; s = simulate(d, wires);
+    check('正反转-停后按SB3: KM2吸合自锁/反转/HL2亮', !s.coils.KM1.active && s.coils.KM2.active && s.motor.running && s.motor.direction === 'reverse' && s.lights.HL2.lit && !s.lights.HL1.lit && !s.shortCircuit, JSON.stringify({ c: s.coils, m: s.motor, l: s.lights, it: s.iterations, msg: s.messages }));
+    adopt(d, s); d.SB3.pressed = false; s = simulate(d, wires); adopt(d, s);
+    check('正反转-松开SB3后KM2保持反转', s.coils.KM2.active && s.motor.direction === 'reverse', '');
+    // KM2 吸合时按 SB2
+    d.SB2.pressed = true; s = simulate(d, wires);
+    check('互锁-KM2吸合时按SB2: KM1不吸合', !s.coils.KM1.active && s.coils.KM2.active && s.motor.direction === 'reverse' && !s.shortCircuit, JSON.stringify({ c: s.coils, m: s.motor, it: s.iterations }));
+    adopt(d, s); d.SB2.pressed = false; s = simulate(d, wires); adopt(d, s);
+    d.SB1.pressed = true; s = simulate(d, wires);
+    check('正反转-再次按SB1: 全部释放', !s.coils.KM1.active && !s.coils.KM2.active && !s.motor.running, JSON.stringify(s.coils));
+  }
+
+  // 5) 人为短路
+  {
+    let wires = addWire('jog', { from: 'QF1:L1', to: 'QF1:L2', color: 'control' });
+    let s = simulate(closeAll(), wires);
+    check('短路-QF1:L1-QF1:L2: 触发跳闸', s.shortCircuit && s.tripped.includes('QF1') && s.fault?.wireIds?.includes('bad') && s.fault.terminals.includes('QF1:L1') && s.fault.terminals.includes('QF1:L2'), JSON.stringify({ tripped: s.tripped, fault: s.fault }));
+    wires = addWire('jog', { from: 'PWR:L1', to: 'PWR:L2', color: 'control' });
+    s = simulate(closeAll(), wires);
+    check('短路-PWR:L1-PWR:L2: 相间短路', s.shortCircuit && s.fault.kinds.includes('相间短路'), JSON.stringify(s.fault));
+    wires = addWire('jog', { from: 'PWR:L1', to: 'PWR:N', color: 'control' });
+    s = simulate(closeAll(), wires);
+    check('短路-PWR:L1-PWR:N: 相-零短路', s.shortCircuit && s.fault.kinds.includes('相-零短路') && s.tripped.includes('QF1'), JSON.stringify({ tripped: s.tripped, src: s.fault?.sources }));
+    wires = addWire('jog', { from: 'PWR:L1', to: 'PWR:PE', color: 'control' });
+    s = simulate(closeAll(), wires);
+    check('短路-PWR:L1-PWR:PE: 相-保护线短路', s.shortCircuit && s.fault.kinds.includes('相-保护线短路') && s.tripped.includes('QF1'), JSON.stringify({ tripped: s.tripped, src: s.fault?.sources }));
+    wires = addWire('jog', { from: 'QF2:T1', to: 'QF2:T2', color: 'control' });
+    s = simulate(closeAll(), wires);
+    check('短路-QF2:T1-QF2:T2: 跳 QF2', s.shortCircuit && s.tripped.includes('QF2') && !s.tripped.includes('QF1'), JSON.stringify({ tripped: s.tripped, fault: s.fault?.message }));
+    // 跳闸后重合 QF1（去掉短路）可恢复
+    const after = closeAll(); after.QF1.closed = false;
+    s = simulate(after, getTask('jog').refWires);
+    check('QF1断开后主回路不带电但控制回路可工作', !s.shortCircuit && s.coils.KM1.active === false, '');
+  }
+
+  // 6) 评分器
+  {
+    const t = getTask('continuous'); let ws = refWires('continuous');
+    let c = checkWiring(t, ws);
+    check('检查-参考接线 100 分', c.score === 100 && c.passed && c.topologyCorrect && c.colorCorrect, c.summary);
+    // 删除一根控制线（自锁线 KM1:13 -> SB1:2）
+    let ws2 = ws.filter(w => !(w.from === 'SB1:2' && w.to === 'KM1:13'));
+    c = checkWiring(t, ws2);
+    check('检查-缺少自锁线: 未通过且指出缺失节点', !c.passed && c.missingGroups.length >= 1 && c.score < 100 && c.errors.some(e => e.type === 'missing' && e.terminals.includes('KM1:13')), JSON.stringify({ score: c.score, missing: c.missingGroups.map(g => g.text) }));
+    // 额外借路线 PWR:L1 -> QF1:T1 绕过 QF1
+    let ws3 = [...ws, { id: 'x1', from: 'PWR:L1', to: 'QF1:T1', color: 'L1' }];
+    c = checkWiring(t, ws3);
+    check('检查-借路绕过QF1: 检出多余连接', !c.passed && c.topologyCorrect === false && c.extraGroups.length >= 1 && c.topologyScore < 80, JSON.stringify({ score: c.score, extra: c.extraGroups.map(g => g.text) }));
+    // 错色
+    let ws4 = ws.map(w => ({ ...w }));
+    const ctrl = ws4.find(w => w.color === 'control'); ctrl.color = 'L3';
+    c = checkWiring(t, ws4);
+    check('检查-一根控制线错用红色: 扣5分并指出导线', !c.passed && c.score === 95 && c.colorScore === 15 && c.colorErrors.length === 1 && c.colorErrors[0].text.includes(ctrl.from) && c.colorErrors[0].expected === 'control', JSON.stringify({ score: c.score, ce: c.colorErrors.map(e => e.text) }));
+    // 主回路线色错
+    let ws5 = ws.map(w => (w.from === 'QF1:T1' || w.to === 'QF1:T1') ? { ...w, color: 'L2' } : w);
+    c = checkWiring(t, ws5);
+    check('检查-主回路 L1 线错用绿色: 指出并扣分', !c.passed && c.colorErrors.length === 1 && c.colorErrors[0].expected === 'L1' && c.colorErrors[0].actual === 'L2', JSON.stringify(c.colorErrors.map(e => e.text)));
+    // 短路
+    let ws6 = [...ws, { id: 'x2', from: 'FR:T1', to: 'FR:T2', color: 'control' }];
+    c = checkWiring(t, ws6);
+    check('检查-接线含短路: 0 分且未通过', c.hasShort && c.score === 0 && !c.passed, c.summary);
+    // 空接线
+    c = checkWiring(t, []);
+    check('检查-空接线: 0 分且有缺失项', c.score === 0 && c.missingGroups.length > 0 && !c.passed, JSON.stringify({ score: c.score, missing: c.missingGroups.length }));
+  }
+
+  // 7) 数据一致性：每个科目主回路评估
+  {
+    const t = getTask('forward-reverse');
+    // 仅合 QF1 不合 QF2 时，电机不应转（KM 无控制电）
+    const d = createDefaultDevices(false); d.QF1.closed = true; d.QF2.closed = false;
+    const s = simulate(d, t.refWires);
+    check('QF2断开: 控制回路无电，KM不吸合，电机不转', !s.coils.KM1.active && !s.coils.KM2.active && !s.motor.running, JSON.stringify(s.messages));
+  }
+} catch (err) {
+  results.push({ name: '测试运行异常', pass: false, detail: String(err && err.stack || err) });
+}
+
+const passed = results.filter(r => r.pass).length;
+const failed = results.length - passed;
+document.getElementById('summary').textContent = `共 ${results.length} 项，通过 ${passed} 项，失败 ${failed} 项`;
+document.getElementById('summary').style.color = failed ? '#c00' : '#070';
+document.getElementById('out').textContent = JSON.stringify({ total: results.length, passed, failed, results }, null, 2);
+window.__TEST_RESULT__ = { total: results.length, passed, failed, results };
+</script>
+</body></html>

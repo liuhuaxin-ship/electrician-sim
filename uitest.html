@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>低压电工实操台 · 浏览器端 UI 自检</title>
+<style>
+  html, body { margin: 0; background: #f4f6f9; color: #1c2a38; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  header { padding: 16px 22px 8px; }
+  h1 { margin: 0 0 4px; font-size: 19px; }
+  p { margin: 0; color: #5d6e80; font-size: 13px; }
+  #out { margin: 12px 22px 30px; padding: 14px; background: #fff; border: 1px solid #dbe3eb; border-radius: 12px; font: 12px/1.65 Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+  #stage { position: absolute; left: -12000px; top: 0; width: 1680px; height: 1080px; border: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>浏览器端 UI 自检</h1>
+  <p>通过真实 DOM 事件与页面内状态检查：加载、接线、按钮点动、自动接好、三科目、检查折叠、导入导出与持久化。结果写入下方 JSON。</p>
+</header>
+<pre id="out">RUNNING</pre>
+<iframe id="stage" title="低压电工实操台测试舞台"></iframe>
+<script>
+(async () => {
+  const results = [];
+  const KEY = 'electrician-sim:v1:state';
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  function check(name, cond, detail) {
+    results.push({ name, pass: !!cond, detail: cond ? '' : String(detail == null ? '' : detail) });
+  }
+  function finish(extra) {
+    const passed = results.filter(r => r.pass).length;
+    const payload = Object.assign({ total: results.length, passed, failed: results.length - passed, results }, extra || {});
+    document.getElementById('out').textContent = JSON.stringify(payload, null, 1);
+  }
+  window.addEventListener('error', (e) => { results.push({ name: '未捕获脚本错误', pass: false, detail: String(e.message) }); });
+  window.addEventListener('unhandledrejection', (e) => { results.push({ name: '未处理 Promise 拒绝', pass: false, detail: String(e.reason) }); });
+
+  async function loadFrame(clearStorage) {
+    if (clearStorage) { try { localStorage.removeItem(KEY); } catch (e) {} }
+    let frame = document.getElementById('stage');
+    if (!frame) { frame = document.createElement('iframe'); frame.id = 'stage'; frame.title = '低压电工实操台测试舞台'; document.body.appendChild(frame); }
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('iframe 加载超时')), 9000);
+      frame.onload = () => { clearTimeout(timer); resolve(); };
+      frame.src = 'index.html?t=' + Math.random().toString(36).slice(2);
+    });
+    for (let i = 0; i < 160; i++) {
+      if (frame.contentWindow && frame.contentWindow.__elecSim) return frame;
+      await sleep(25);
+    }
+    throw new Error('__elecSim 未就绪');
+  }
+
+  try {
+    const frame = await loadFrame(true);
+    const W = frame.contentWindow;
+    const D = frame.contentDocument;
+    const api = W.__elecSim;
+    const state = () => api.getState();
+    const $$ = (sel) => D.querySelector(sel);
+    const $$all = (sel) => Array.from(D.querySelectorAll(sel));
+    const hit = (id) => D.querySelector('#layer-hits [data-terminal="' + id + '"]');
+    function clickTerminal(id) {
+      const el = hit(id);
+      if (!el) throw new Error('找不到端子热区 ' + id);
+      el.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true }));
+    }
+    function hoverTerminal(id, type) {
+      const el = hit(id);
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(new W.PointerEvent(type || 'pointermove', { bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+    }
+    function pointerDownButton(id) {
+      const el = D.querySelector('.pushbutton[data-button="' + id + '"]');
+      el.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 }));
+    }
+    function pointerUpWindow() {
+      W.dispatchEvent(new W.PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 }));
+    }
+    function clickPalette(key) { const b = D.querySelector('.color-swatch[data-color="' + key + '"]'); if (!b) throw new Error('找不到色板 ' + key); b.click(); }
+    function clickSideTab(tab) { const b = D.querySelector('.side-tab[data-tab="' + tab + '"]'); if (!b) throw new Error('找不到侧栏页签 ' + tab); b.click(); }
+    function clickTask(id) { const b = D.querySelector('.task-tab[data-task="' + id + '"]'); if (!b) throw new Error('找不到科目页签 ' + id); b.click(); }
+    function clickMode(m) { const b = D.querySelector('.mode-btn[data-mode="' + m + '"]'); if (!b) throw new Error('找不到模式按钮 ' + m); b.click(); }
+    function confirmAuto() {
+      const btn = D.getElementById('btn-auto');
+      if (btn.disabled) throw new Error('btn-auto 被禁用');
+      btn.click();
+      if (D.getElementById('modal').hidden) throw new Error('自动接好未弹出确认框');
+      D.getElementById('modal-confirm').click();
+    }
+    function segHitsInterior(a, b, o) {
+      const eps = 0.01;
+      if (a.y === b.y) {
+        if (!(a.y > o.y + eps && a.y < o.y + o.h - eps)) return false;
+        return Math.min(Math.max(a.x, b.x), o.x + o.w) - Math.max(Math.min(a.x, b.x), o.x) > eps;
+      }
+      if (a.x === b.x) {
+        if (!(a.x > o.x + eps && a.x < o.x + o.w - eps)) return false;
+        return Math.min(Math.max(a.y, b.y), o.y + o.h) - Math.max(Math.min(a.y, b.y), o.y) > eps;
+      }
+      return true;
+    }
+    // 与 router.js 的 _gridPolyline 同口径：取端子沿本侧引出 24px 的 A/B 引出点（clamp 在 8px 边距内），
+    // 把 A→…→B 的纯栅格折线拆成 8px 单位边登记占用；端子→A、B→端子的引线不登记。
+    const BOARD_W = 1760, BOARD_H = 1000, GRID_STEP = 8, STUB_LEN = 24, MARGIN = 8;
+    function stubPoint(term, toward) {
+      const dx = toward.x - term.x, dy = toward.y - term.y;
+      let ux = 0, uy = 0;
+      if (Math.abs(dx) >= Math.abs(dy)) ux = Math.sign(dx); else uy = Math.sign(dy);
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      return {
+        x: clamp(Math.round((term.x + ux * STUB_LEN) / GRID_STEP) * GRID_STEP, MARGIN, BOARD_W - MARGIN),
+        y: clamp(Math.round((term.y + uy * STUB_LEN) / GRID_STEP) * GRID_STEP, MARGIN, BOARD_H - MARGIN),
+      };
+    }
+    function gridPolyline(route, terminalMap) {
+      const pts = route.points || [];
+      if (pts.length < 3 || !route.from || !route.to) return null;
+      const a = terminalMap[route.from], b = terminalMap[route.to];
+      if (!a || !b) return null;
+      const out = [];
+      const push = (p) => {
+        const q = { x: Math.round(p.x / GRID_STEP) * GRID_STEP, y: Math.round(p.y / GRID_STEP) * GRID_STEP };
+        const last = out[out.length - 1];
+        if (last && last.x === q.x && last.y === q.y) return;
+        out.push(q);
+      };
+      push(stubPoint(a, pts[1]));
+      for (let i = 1; i < pts.length - 1; i++) push(pts[i]);
+      push(stubPoint(b, pts[pts.length - 2]));
+      return out;
+    }
+    function validateGeometry(routes, obstacles, terminalMap) {
+      let nonOrtho = 0, offGrid = 0, fallback = 0, hitsObstacle = 0, tooShort = 0, badStub = 0;
+      const edgeCounts = new Map();
+      for (const r of routes) {
+        if (r.fallback) fallback++;
+        const pts = r.points || [];
+        if (pts.length < 2) { tooShort++; continue; }
+        for (let i = 0; i < pts.length; i++) if (pts[i].x % 8 !== 0 || pts[i].y % 8 !== 0) offGrid++;
+        for (let i = 1; i < pts.length; i++) {
+          const p = pts[i - 1], q = pts[i];
+          if (p.x !== q.x && p.y !== q.y) { nonOrtho++; continue; }
+          for (const o of obstacles) if (segHitsInterior(p, q, o)) hitsObstacle++;
+        }
+        const gp = gridPolyline(r, terminalMap);
+        if (!gp || gp.length < 2) { badStub++; continue; }
+        // 纯栅格折线 A→…→B：每段必须是正交的 8px 整数倍，否则记 badStub
+        for (let i = 0; i < gp.length - 1; i++) {
+          const p = gp[i], q = gp[i + 1];
+          if (p.x !== q.x && p.y !== q.y) { badStub++; continue; }
+          const dx = Math.sign(q.x - p.x), dy = Math.sign(q.y - p.y);
+          let x = p.x, y = p.y, guard = 0;
+          while ((x !== q.x || y !== q.y) && guard < 2000) {
+            const nx = x + dx * GRID_STEP, ny = y + dy * GRID_STEP;
+            const k = [Math.min(x, nx), Math.min(y, ny), Math.max(x, nx), Math.max(y, ny)].join(',');
+            edgeCounts.set(k, (edgeCounts.get(k) || 0) + 1);
+            x = nx; y = ny; guard++;
+          }
+        }
+      }
+      const shared = [...edgeCounts.values()].filter(c => c > 1).length;
+      return { nonOrtho, offGrid, fallback, hitsObstacle, tooShort, shared, badStub };
+    }
+    function validateCurrentRoutes(tag) {
+      const s = state();
+      const routes = api.allRoutes();
+      const byId = new Map(routes.map(r => [r.id, r]));
+      const g = validateGeometry(routes, api.obstacles, api.terminals);
+      let endpointBad = 0, missing = 0;
+      for (const w of s.wires) {
+        const r = byId.get(w.id);
+        if (!r) { missing++; continue; }
+        const a = api.terminals[w.from], b = api.terminals[w.to];
+        const pts = r.points;
+        if (!pts || pts[0].x !== a.x || pts[0].y !== a.y || pts[pts.length - 1].x !== b.x || pts[pts.length - 1].y !== b.y) endpointBad++;
+      }
+      const ok = routes.length === s.wires.length && g.nonOrtho === 0 && g.offGrid === 0 && g.fallback === 0 && g.hitsObstacle === 0 && g.tooShort === 0 && g.shared === 0 && g.badStub === 0 && endpointBad === 0 && missing === 0;
+      check('路由[' + tag + ']：' + s.wires.length + ' 根线全部正交、栅格对齐、避开壳体、无共边、端点精确', ok, JSON.stringify(Object.assign({ routes: routes.length, wires: s.wires.length, endpointBad, missing }, g)));
+      return g;
+    }
+    function validateRefRoutes(tag) {
+      const g = validateGeometry(api.refRoutes(), api.obstacles, api.terminals);
+      const ok = g.nonOrtho === 0 && g.offGrid === 0 && g.fallback === 0 && g.hitsObstacle === 0 && g.tooShort === 0 && g.shared === 0 && g.badStub === 0;
+      check('参考路由[' + tag + ']：' + api.refRoutes().length + ' 根全部正交、栅格对齐、避开壳体、无共边', ok, JSON.stringify(g));
+    }
+    function refCountForCurrent() { return api.refRoutes().length; }
+    function findWire(from, to) { return state().wires.find(w => (w.from === from && w.to === to) || (w.from === to && w.to === from)); }
+
+    /* ---------- 1. 初始渲染与学习模式提示 ---------- */
+    let s = state();
+    check('初始加载：学习模式、科目一点动、0 根导线', s.mode === 'learning' && s.taskId === 'jog' && s.wires.length === 0, JSON.stringify({ mode: s.mode, taskId: s.taskId, wires: s.wires.length }));
+    check('初始渲染：3 个科目页签', $$all('.task-tab').length === 3, $$all('.task-tab').length);
+    check('初始渲染：12 个拟物元件', $$all('#layer-components .component').length === 12, $$all('#layer-components .component').length);
+    check('初始渲染：端子热区不少于 60 个', $$all('#layer-hits .terminal-hit-top').length >= 60, $$all('#layer-hits .terminal-hit-top').length);
+    check('初始渲染：QF1/QF2 均为 OFF', s.devices.QF1.closed === false && s.devices.QF2.closed === false, JSON.stringify(s.devices));
+    check('没有螺丝竖线缺陷（screwDecor 高度错位回归）', !/V 546\.728/.test($$('#layer-components').innerHTML) && D.querySelectorAll('#layer-components path[stroke="#5b6671"]').length > 0, '仍有异常长竖线');
+
+    hoverTerminal('PWR:L1');
+    await sleep(30);
+    const tip = D.getElementById('tooltip');
+    check('学习模式：悬停端子显示浮动说明', !tip.hidden && /PWR:L1/.test(tip.textContent) && /参考接线/.test(tip.textContent), tip.hidden ? 'tooltip 隐藏' : tip.textContent.slice(0, 80));
+    check('学习模式：tooltip 包含当前电位', /当前电位/.test(tip.textContent), tip.textContent);
+
+    /* ---------- 2. 端子接线、起点预览与短路跳闸 ---------- */
+    clickTerminal('PWR:L1');
+    s = state();
+    check('接线：第一次点击端子设为起点并高亮', s.pendingTerminal === 'PWR:L1' && $$all('#layer-overlay .pending-ring').length === 1, JSON.stringify({ pending: s.pendingTerminal, rings: $$all('#layer-overlay .pending-ring').length }));
+    hoverTerminal('PWR:L2');
+    await sleep(30);
+    check('接线：悬停终点显示橡皮筋预览线', !!D.querySelector('#preview-wire'), '没有 #preview-wire');
+    clickTerminal('PWR:L2');
+    s = state();
+    check('接线：第二次点击生成 1 根导线并清空起点', s.wires.length === 1 && s.pendingTerminal === null && s.routeCount === 1, JSON.stringify({ wires: s.wires.length, pending: s.pendingTerminal, routeCount: s.routeCount }));
+    check('接线：新导线使用当前线色', s.wires[0] && s.wires[0].color === 'L1' && s.wires[0].from === 'PWR:L1' && s.wires[0].to === 'PWR:L2', JSON.stringify(s.wires[0]));
+    check('短路：PWR:L1–PWR:L2 直接短接立即报短路', !!s.fault && s.sim.shortCircuit === true && /短路/.test(s.fault.label || ''), JSON.stringify(s.fault));
+    check('短路：故障点红圈与文字横幅显示（学习模式）', $$all('#layer-overlay .fault-ring').length >= 1 && !D.getElementById('fault-banner').hidden && /PWR:L1/.test(D.getElementById('fault-banner').textContent), JSON.stringify({ rings: $$all('#layer-overlay .fault-ring').length, bannerHidden: D.getElementById('fault-banner').hidden, banner: D.getElementById('fault-banner').textContent.slice(0, 80) }));
+    hoverTerminal('PWR:L2');
+    await sleep(30);
+    check('短路：学习模式 tooltip 提示短路保护（合闸前短路仍带电）', !tip.hidden && /短路保护中/.test(tip.textContent), tip.hidden ? 'tooltip 隐藏' : tip.textContent.slice(-60));
+    hoverTerminal('PWR:L1');
+    await sleep(10);
+    check('短路：QF1 断开时故障点仍定位到短接导线', /PWR:L1/.test(s.fault.message) && /PWR:L2/.test(s.fault.message), s.fault.message);
+    api.toggleQF('QF1');
+    s = state();
+    check('短路：QF1 合闸尝试立即跳闸并弹回 OFF', s.devices.QF1.closed === false && s.fault && s.fault.trip === 'QF1', JSON.stringify({ qf1: s.devices.QF1.closed, trip: s.fault && s.fault.trip }));
+    check('短路：跳闸后无接触器/指示灯/电机动作', s.sim.km.KM1 === false && s.sim.km.KM2 === false && s.sim.lamps.HL1 === false && s.sim.motor.running === false, JSON.stringify(s.sim));
+
+    /* 导线列表选中 + Delete 删除 */
+    clickSideTab('wires');
+    const firstWireId = state().wires[0].id;
+    const item = D.querySelector('.wire-item[data-wire-id="' + firstWireId + '"]');
+    check('导线清单：显示 1 条导线记录', !!item && /PWR:L1/.test(item.textContent) && /PWR:L2/.test(item.textContent), item ? item.textContent : 'missing');
+    item.click();
+    check('导线清单：点击条目选中导线并同步当前线色', state().selectedWireId === firstWireId && state().selectedColor === 'L1' && $$all('#layer-wires .wire.is-selected').length === 1, JSON.stringify({ sel: state().selectedWireId, color: state().selectedColor }));
+    W.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+    await sleep(30);
+    s = state();
+    check('删除：Delete 键删除选中导线并清除短路', s.wires.length === 0 && s.fault === null && s.sim.shortCircuit === false && D.getElementById('fault-banner').hidden, JSON.stringify({ wires: s.wires.length, fault: s.fault, bannerHidden: D.getElementById('fault-banner').hidden }));
+    check('删除：故障红圈随短路清除而消失', $$all('#layer-overlay .fault-marker').length === 0, $$all('#layer-overlay .fault-marker').length);
+
+    /* ---------- 3. 科目一：一键自动接好 + 点动 ---------- */
+    confirmAuto();
+    await sleep(60);
+    s = state();
+    const jogRefN = refCountForCurrent();
+    check('自动接好[科目一]：替换为参考导线并生成路由', s.wires.length === jogRefN && s.routeCount === jogRefN && s.wires.length === 22, JSON.stringify({ wires: s.wires.length, ref: jogRefN, routes: s.routeCount }));
+    check('自动接好[科目一]：自动合上 QF2、QF1 且无短路', s.devices.QF2.closed === true && s.devices.QF1.closed === true && s.fault === null && s.sim.shortCircuit === false, JSON.stringify({ qf1: s.devices.QF1.closed, qf2: s.devices.QF2.closed, fault: s.fault }));
+    check('自动接好[科目一]：自动合闸后无按钮操作，KM 均为释放', s.sim.km.KM1 === false && s.sim.km.KM2 === false && s.sim.motor.running === false, JSON.stringify(s.sim));
+    check('自动接好[科目一]：清空撤销/重做历史', s.undoDepth === 0 && s.redoDepth === 0, JSON.stringify({ undo: s.undoDepth, redo: s.redoDepth }));
+    check('自动接好[科目一]：线色全部正确（控制线黑色、PWR 进线黄/淡蓝）', (() => { const c = (f, t) => findWire(f, t); return ['PWR:L1|QF2:L|L1', 'PWR:N|QF2:N|N', 'QF2:T1|FR:95|control', 'KM1:A2|QF2:T2|control'].every(x => { const p = x.split('|'); const w = c(p[0], p[1]); return w && w.color === p[2]; }); })(), JSON.stringify(s.wires.slice(0, 8)));
+    validateCurrentRoutes('科目一');
+    validateRefRoutes('科目一');
+
+    pointerDownButton('SB2');
+    await sleep(50);
+    s = state();
+    check('点动[科目一]：按住 SB2 → KM1 吸合、电机正转、HL1 亮', s.devices.SB2.pressed === true && s.sim.km.KM1 === true && s.sim.km.KM2 === false && s.sim.motor.running === true && s.sim.motor.direction === 'forward' && s.sim.lamps.HL1 === true && s.sim.lamps.HL2 === false, JSON.stringify({ sb2: s.devices.SB2, sim: s.sim }));
+    check('点动[科目一]：按住 SB2 时 KM1 吸合指示与电机状态写入 DOM', D.querySelector('.contactor[data-km="KM1"]').dataset.energized === 'true' && D.querySelector('.motor').dataset.motorState === 'forward' && D.querySelector('.lamp[data-comp="HL1"]').dataset.lit === 'true' && D.querySelector('.pushbutton[data-button="SB2"]').dataset.pressed === 'true', JSON.stringify({ km1: D.querySelector('.contactor[data-km="KM1"]').dataset.energized, motor: D.querySelector('.motor').dataset.motorState, hl1: D.querySelector('.lamp[data-comp="HL1"]').dataset.lit }));
+    check('学习模式：带电导线高亮（wire-glow 与 is-live）', $$all('#layer-wires .wire.is-live').length > 0 && $$all('#layer-wires .wire-glow').length > 0 && s.sim.liveWireIds.length > 0, JSON.stringify({ live: $$all('#layer-wires .wire.is-live').length, glow: $$all('#layer-wires .wire-glow').length }));
+    pointerUpWindow();
+    await sleep(50);
+    s = state();
+    check('点动[科目一]：松开 SB2 → KM1 立即释放、电机停转、HL1 熄灭', s.devices.SB2.pressed === false && s.sim.km.KM1 === false && s.sim.motor.running === false && s.sim.lamps.HL1 === false && D.querySelector('.contactor[data-km="KM1"]').dataset.energized === 'false' && D.querySelector('.motor').dataset.motorState === 'stopped', JSON.stringify({ sb2: s.devices.SB2, sim: s.sim }));
+
+    /* ---------- 4. 检查接线：满分、错色扣分、撤销/重做 ---------- */
+    clickSideTab('task');
+    D.getElementById('btn-check').click();
+    await sleep(30);
+    s = state();
+    check('检查[科目一]：标准接线 100 分通过', s.check && s.check.score === 100 && s.check.passed === true && s.check.topologyScore === 80 && s.check.colorScore === 20 && s.check.errors.length === 0, JSON.stringify(s.check));
+    check('检查[科目一]：自动切到检查结果页签并展示评分', s.sideTab === 'check' && /100/.test($$('#panel-check .score-num').textContent) && /接线通过/.test($$('#panel-check').textContent), $$('#panel-check .score-num') ? $$('#panel-check .score-num').textContent : 'no dial');
+
+    const targetWire = findWire('SB2:4', 'KM1:A1');
+    clickSideTab('wires');
+    D.querySelector('.wire-item[data-wire-id="' + targetWire.id + '"]').click();
+    check('改色：选中控制线后当前线色同步为黑', state().selectedWireId === targetWire.id && state().selectedColor === 'control', JSON.stringify({ sel: state().selectedWireId, color: state().selectedColor }));
+    clickPalette('L3');
+    await sleep(30);
+    s = state();
+    check('改色：选中导线改为红色后立即生效', s.wires.find(w => w.id === targetWire.id).color === 'L3' && s.selectedWireId === targetWire.id, JSON.stringify(s.wires.find(w => w.id === targetWire.id)));
+    check('改色：导线变更后旧检查结果被清空，需重新检查', s.check === null, JSON.stringify(s.check));
+    D.getElementById('btn-check').click();
+    await sleep(30);
+    s = state();
+    check('检查：错色 1 根 → 95 分、拓扑 80/80、线色 15/20、未通过', s.check && s.check.score === 95 && s.check.passed === false && s.check.topologyScore === 80 && s.check.colorScore === 15 && s.check.stats.color === 1, JSON.stringify(s.check));
+    check('检查：错色报错精确指出导线序号、起止端子、实际色与期望色', s.check && s.check.errors[0] && s.check.errors[0].type === 'color' && s.check.errors[0].wireId === targetWire.id && /SB2:4 → KM1:A1/.test(s.check.errors[0].text) && /红/.test(s.check.errors[0].text) && /黑/.test(s.check.errors[0].text), s.check && s.check.errors[0] && s.check.errors[0].text);
+    check('检查：错误列表渲染到面板', /SB2:4 → KM1:A1/.test($$('#panel-check .error-list').textContent) && $$all('#panel-check .error-item.err-color').length === 1, $$('#panel-check .error-list') ? $$('#panel-check .error-list').textContent.slice(0, 100) : 'no list');
+    check('导线清单：错色导线在学习模式带规范不符提示', /与规范不符/.test(D.querySelector('.wire-item[data-wire-id="' + targetWire.id + '"]').textContent), 'no mismatch hint');
+
+    D.getElementById('btn-undo').click();
+    await sleep(40);
+    s = state();
+    check('撤销：点击撤销按钮在改色后可用，恢复黑色并进入重做栈', s.wires.find(w => w.id === targetWire.id).color === 'control' && s.undoDepth === 0 && s.redoDepth === 1, JSON.stringify({ wire: s.wires.find(w => w.id === targetWire.id), undo: s.undoDepth, redo: s.redoDepth }));
+    D.getElementById('btn-redo').click();
+    await sleep(40);
+    s = state();
+    check('重做：恢复改色为红色并回到撤销栈', s.wires.find(w => w.id === targetWire.id).color === 'L3' && s.undoDepth === 1 && s.redoDepth === 0, JSON.stringify({ wire: s.wires.find(w => w.id === targetWire.id), undo: s.undoDepth, redo: s.redoDepth }));
+    W.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    await sleep(40);
+    s = state();
+    check('撤销：Ctrl+Z 快捷键恢复为黑色', s.wires.find(w => w.id === targetWire.id).color === 'control', JSON.stringify(s.wires.find(w => w.id === targetWire.id)));
+    W.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }));
+    await sleep(40);
+    s = state();
+    check('重做：Ctrl+Y 快捷键再次恢复为红色', s.wires.find(w => w.id === targetWire.id).color === 'L3', JSON.stringify(s.wires.find(w => w.id === targetWire.id)));
+    clickPalette('control');
+    await sleep(30);
+
+    /* 生热继电器 STOP / RESET 与 QF 点击 */
+    const frStop = D.querySelector('.fr-stop');
+    frStop.dispatchEvent(new W.MouseEvent('click', { bubbles: true }));
+    await sleep(30);
+    s = state();
+    check('FR：该控制线路正常时点击 STOP 脱扣 → QF 仍合闸但短路? 不，仅 95-96 断开', s.devices.FR.tripped === true && s.sim.shortCircuit === false && D.querySelector('.relay[data-comp="FR"]').dataset.frState === 'tripped', JSON.stringify({ fr: s.devices.FR, short: s.sim.shortCircuit }));
+    D.querySelector('.fr-reset').dispatchEvent(new W.MouseEvent('click', { bubbles: true }));
+    await sleep(30);
+    s = state();
+    check('FR：点击 RESET 复位', s.devices.FR.tripped === false && D.querySelector('.relay[data-comp="FR"]').dataset.frState === 'normal', JSON.stringify(s.devices.FR));
+    check('FR：96 接到 SB1:1 时复位后控制回路恢复说明出现', (() => { api.setButton('SB2', true); const r = state().sim.km.KM1 === true; api.setButton('SB2', false); return r; })(), '复位后 SB2 无法启动 KM1');
+    D.querySelector('.breaker[data-comp="QF1"]').dispatchEvent(new W.MouseEvent('click', { bubbles: true }));
+    await sleep(20);
+    check('QF：点击 QF1 拨柄可手动分闸', state().devices.QF1.closed === false && D.querySelector('.breaker[data-comp="QF1"]').dataset.qfState === 'off', JSON.stringify(state().devices.QF1));
+    D.querySelector('.breaker[data-comp="QF1"]').dispatchEvent(new W.MouseEvent('click', { bubbles: true }));
+    await sleep(20);
+    check('QF：再次点击合闸', state().devices.QF1.closed === true && D.querySelector('.breaker[data-comp="QF1"]').dataset.qfState === 'on', JSON.stringify(state().devices.QF1));
+
+    /* 清空：确认框 + 二次确认 */
+    D.getElementById('btn-clear').click();
+    check('清空：弹出二次确认框', !D.getElementById('modal').hidden && /清空/.test(D.getElementById('modal-title').textContent), D.getElementById('modal-title').textContent);
+    D.getElementById('modal-cancel').click();
+    check('清空：取消后导线保持不变', state().wires.length === 22, state().wires.length);
+    D.getElementById('btn-clear').click();
+    D.getElementById('modal-confirm').click();
+    await sleep(40);
+    s = state();
+    check('清空：确认后导线与历史清空，科目/模式/线色不变', s.wires.length === 0 && s.undoDepth === 0 && s.redoDepth === 0 && s.taskId === 'jog' && s.mode === 'learning' && s.selectedColor === 'control', JSON.stringify({ wires: s.wires.length, undo: s.undoDepth, task: s.taskId, mode: s.mode, color: s.selectedColor }));
+
+    /* ---------- 5. 参考接线虚线（学习模式） ---------- */
+    D.getElementById('btn-ref').click();
+    await sleep(40);
+    s = state();
+    check('参考接线：学习模式可显示虚线参考层', s.showRef === true && $$all('#layer-ref .ref-wire').length === 22 && D.getElementById('btn-ref').getAttribute('aria-pressed') === 'true', JSON.stringify({ showRef: s.showRef, refWires: $$all('#layer-ref .ref-wire').length }));
+    check('参考接线：参考线使用虚线样式且不参与评分/路由', $$all('#layer-ref .ref-core').length === 22 && $$all('#layer-ref .ref-core')[0].getAttribute('stroke-dasharray') === '7 6' && s.wires.length === 0 && s.routeCount === 0, JSON.stringify({ refCore: $$all('#layer-ref .ref-core').length, wires: s.wires.length }));
+    D.getElementById('btn-ref').click();
+    await sleep(20);
+    check('参考接线：再次点击隐藏', state().showRef === false && $$all('#layer-ref .ref-wire').length === 0, JSON.stringify({ showRef: state().showRef, layer: $$all('#layer-ref .ref-wire').length }));
+
+    /* ---------- 6. 科目二：自锁连续运行 ---------- */
+    clickTask('continuous');
+    await sleep(50);
+    s = state();
+    check('切换科目二：独立接线区为空、器件复位安全断电、页签切换', s.taskId === 'continuous' && s.wires.length === 0 && s.devices.QF1.closed === false && s.devices.QF2.closed === false && s.devices.KM1.energized === false && s.devices.FR.tripped === false && s.sideTab === 'task', JSON.stringify({ task: s.taskId, wires: s.wires.length, devices: s.devices, tab: s.sideTab }));
+    confirmAuto();
+    await sleep(60);
+    s = state();
+    const contRefN = refCountForCurrent();
+    check('自动接好[科目二]：参考导线 ' + contRefN + ' 根、无短路、QF 自动合闸', s.wires.length === contRefN && contRefN === 24 && s.fault === null && s.devices.QF1.closed === true && s.devices.QF2.closed === true, JSON.stringify({ wires: s.wires.length, ref: contRefN, fault: s.fault, devices: s.devices }));
+    validateCurrentRoutes('科目二');
+    validateRefRoutes('科目二');
+    api.setButton('SB2', true);
+    await sleep(20);
+    let sOn = state();
+    check('自锁[科目二]：按下 SB2 → KM1 吸合、正转、HL1 亮', sOn.sim.km.KM1 === true && sOn.sim.motor.running === true && sOn.sim.motor.direction === 'forward' && sOn.sim.lamps.HL1 === true, JSON.stringify(sOn.sim));
+    api.setButton('SB2', false);
+    await sleep(30);
+    s = state();
+    check('自锁[科目二]：松开 SB2 → KM1 经 13NO-14NO 保持、电机继续正转', s.sim.km.KM1 === true && s.sim.motor.running === true && s.sim.motor.direction === 'forward' && s.sim.lamps.HL1 === true && s.devices.KM1.energized === true, JSON.stringify(s.sim));
+    api.setButton('SB1', true);
+    await sleep(20);
+    s = state();
+    check('自锁[科目二]：按下 SB1（常闭断开）→ KM1 释放、电机停止、HL1 灭', s.sim.km.KM1 === false && s.sim.motor.running === false && s.sim.lamps.HL1 === false, JSON.stringify(s.sim));
+    api.setButton('SB1', false);
+    await sleep(20);
+    check('自锁[科目二]：松开 SB1 后不会自行重新启动', state().sim.km.KM1 === false && state().sim.motor.running === false, JSON.stringify(state().sim.km));
+    D.getElementById('btn-check').click();
+    await sleep(30);
+    check('检查[科目二]：100 分通过', state().check && state().check.score === 100 && state().check.passed === true, JSON.stringify(state().check));
+
+    /* ---------- 7. 科目三：接触器联锁正反转 ---------- */
+    clickTask('forward-reverse');
+    await sleep(50);
+    s = state();
+    check('切换科目三：器件复位、独立接线区为空', s.taskId === 'forward-reverse' && s.wires.length === 0 && s.devices.QF1.closed === false && s.devices.QF2.closed === false, JSON.stringify({ task: s.taskId, wires: s.wires.length, devices: s.devices }));
+    confirmAuto();
+    await sleep(80);
+    s = state();
+    const frRefN = refCountForCurrent();
+    check('自动接好[科目三]：参考导线 ' + frRefN + ' 根、无短路、QF 自动合闸', s.wires.length === frRefN && frRefN === 39 && s.fault === null && s.devices.QF1.closed === true && s.devices.QF2.closed === true, JSON.stringify({ wires: s.wires.length, ref: frRefN, fault: s.fault, devices: s.devices }));
+    validateCurrentRoutes('科目三');
+    validateRefRoutes('科目三');
+    (() => {
+      const haloGroups = $$all('#layer-wires .wire').filter(g => g.querySelector('.wire-jump-halo'));
+      const halos = $$all('#layer-wires .wire-jump-halo');
+      const shapesOk = halos.every(el => {
+        const m = /^M (-?[0-9.]+) (-?[0-9.]+) L (-?[0-9.]+) (-?[0-9.]+)$/.exec(el.getAttribute('d') || '');
+        if (!m) return false;
+        const dx = Math.abs(+m[3] - +m[1]), dy = Math.abs(+m[4] - +m[2]);
+        return (dx === 0 && dy === 15) || (dy === 0 && dx === 15);
+      });
+      const placedBeforeCore = haloGroups.every(g => {
+        const kids = [...g.children];
+        const coreIdx = kids.findIndex(el => el.classList.contains('wire-core'));
+        return coreIdx >= 0 && kids.every((el, i) => !el.classList.contains('wire-jump-halo') || i < coreIdx);
+      });
+      check('跨线桥[科目三]：39 根线交叉处为上层导线绘制浅色底衬（位于线芯之下）', halos.length >= 100 && haloGroups.length >= 20 && shapesOk && placedBeforeCore, JSON.stringify({ halos: halos.length, groups: haloGroups.length, shapesOk, placedBeforeCore }));
+    })();
+    D.getElementById('btn-check').click();
+    await sleep(30);
+    check('检查[科目三]：100 分通过', state().check && state().check.score === 100 && state().check.passed === true, JSON.stringify(state().check));
+
+    api.setButton('SB2', true); await sleep(20);
+    s = state();
+    check('正反转[科目三]：按住 SB2 → KM1 吸合、电机正转、HL1 亮、HL2 灭', s.sim.km.KM1 === true && s.sim.km.KM2 === false && s.sim.motor.running === true && s.sim.motor.direction === 'forward' && s.sim.lamps.HL1 === true && s.sim.lamps.HL2 === false, JSON.stringify(s.sim));
+    api.setButton('SB2', false); await sleep(30);
+    s = state();
+    check('正反转[科目三]：松开 SB2 → KM1 自锁保持正转', s.sim.km.KM1 === true && s.sim.motor.direction === 'forward' && s.sim.lamps.HL1 === true, JSON.stringify(s.sim));
+    api.setButton('SB3', true); await sleep(30);
+    s = state();
+    check('互锁[科目三]：KM1 吸合时按 SB3 → KM2 不吸合、电机仍正转', s.sim.km.KM2 === false && s.sim.km.KM1 === true && s.sim.motor.direction === 'forward' && s.sim.lamps.HL2 === false, JSON.stringify(s.sim));
+    api.setButton('SB3', false); await sleep(20);
+    api.setButton('SB1', true); await sleep(20);
+    s = state();
+    check('停止[科目三]：按 SB1 → KM1 释放、电机停止', s.sim.km.KM1 === false && s.sim.motor.running === false && s.sim.lamps.HL1 === false, JSON.stringify(s.sim));
+    api.setButton('SB1', false); await sleep(20);
+    api.setButton('SB3', true); await sleep(30);
+    s = state();
+    check('正反转[科目三]：停止后按 SB3 → KM2 吸合、电机反转、HL2 亮', s.sim.km.KM1 === false && s.sim.km.KM2 === true && s.sim.motor.running === true && s.sim.motor.direction === 'reverse' && s.sim.lamps.HL2 === true && s.sim.lamps.HL1 === false, JSON.stringify(s.sim));
+    api.setButton('SB3', false); await sleep(30);
+    s = state();
+    check('正反转[科目三]：松开 SB3 → KM2 自锁保持反转', s.sim.km.KM2 === true && s.sim.motor.direction === 'reverse' && s.sim.lamps.HL2 === true, JSON.stringify(s.sim));
+    api.setButton('SB2', true); await sleep(30);
+    s = state();
+    check('互锁[科目三]：KM2 吸合时按 SB2 → KM1 不吸合、电机仍反转', s.sim.km.KM1 === false && s.sim.km.KM2 === true && s.sim.motor.direction === 'reverse' && s.sim.lamps.HL1 === false, JSON.stringify(s.sim));
+    api.setButton('SB2', false); await sleep(20);
+    api.setButton('SB1', true); await sleep(20);
+    api.setButton('SB1', false); await sleep(20);
+    s = state();
+    check('停止[科目三]：按 SB1 → KM2 释放、电机停止', s.sim.km.KM2 === false && s.sim.motor.running === false, JSON.stringify(s.sim.km));
+
+    /* ---------- 8. 考场模式 ---------- */
+    D.getElementById('btn-ref').click(); await sleep(30);
+    check('考场前：学习模式打开参考接线', state().showRef === true && $$all('#layer-ref .ref-wire').length === 39, $$all('#layer-ref .ref-wire').length);
+    clickMode('exam'); await sleep(40);
+    s = state();
+    check('考场模式：进入后关闭参考接线、参考按钮与自动接好禁用', s.mode === 'exam' && s.showRef === false && $$all('#layer-ref .ref-wire').length === 0 && D.getElementById('btn-ref').disabled === true && D.getElementById('btn-auto').disabled === true, JSON.stringify({ mode: s.mode, showRef: s.showRef, refDisabled: D.getElementById('btn-ref').disabled, autoDisabled: D.getElementById('btn-auto').disabled }));
+    check('考场模式：任务面板改为考题要求，不泄露接线要点', !/接线要点/.test($$('#panel-task').textContent) && /考场模式要求/.test($$('#panel-task').textContent), $$('#panel-task').textContent.slice(0, 80));
+    check('考场模式：实时诊断面板改为不提供教学诊断', $$('#panel-diag').textContent.length > 0 && /不提供实时教学诊断/.test($$('#panel-diag').textContent), $$('#panel-diag').textContent.slice(0, 80));
+    hoverTerminal('PWR:L1'); await sleep(30);
+    check('考场模式：关闭端子悬停说明', D.getElementById('tooltip').hidden === true, 'tooltip 仍显示');
+    pointerDownButton('SB2'); await sleep(40);
+    s = state();
+    check('考场模式：SB2 仍可操作，KM1 吸合（保留机械反馈）', s.sim.km.KM1 === true && D.querySelector('.contactor[data-km="KM1"]').dataset.energized === 'true', JSON.stringify({ km1: s.sim.km.KM1, dom: D.querySelector('.contactor[data-km="KM1"]').dataset.energized }));
+    check('考场模式：关闭带电导线高亮（即使导线带电）', s.sim.liveWireIds.length > 0 && $$all('#layer-wires .wire.is-live').length === 0 && $$all('#layer-wires .wire-glow').length === 0, JSON.stringify({ live: s.sim.liveWireIds.length, cls: $$all('#layer-wires .wire.is-live').length, glow: $$all('#layer-wires .wire-glow').length }));
+    check('考场模式：关闭端子电位光晕', $$all('#layer-overlay .pot-halo').length === 0, $$all('#layer-overlay .pot-halo').length);
+    pointerUpWindow(); await sleep(30);
+    D.querySelector('.wire-item[data-wire-id="' + findWire('SB2:4', 'KM1:14').id + '"]').click();
+    clickPalette('L3'); await sleep(30);
+    check('考场模式：改色仍可操作且不会立即显示错色提示', state().wires.find(w => w.from === 'SB2:4' && w.to === 'KM1:14').color === 'L3' && !/与规范不符/.test($$('#panel-wires').textContent), JSON.stringify({ color: state().wires.find(w => w.from === 'SB2:4' && w.to === 'KM1:14').color, panel: $$('#panel-wires').textContent.slice(0, 60) }));
+    D.getElementById('btn-check').click(); await sleep(30);
+    s = state();
+    check('考场模式检查：给出 95 分、未通过、扣分项数量，但明细默认折叠', s.check && s.check.score === 95 && s.check.passed === false && s.checkExpanded === false && $$all('#panel-check .error-list').length === 0 && $$all('#panel-check .error-item').length === 0 && D.querySelector('[data-check-toggle]') && /查看明细/.test(D.querySelector('[data-check-toggle]').textContent), JSON.stringify({ score: s.check && s.check.score, expanded: s.checkExpanded, list: $$all('#panel-check .error-list').length }));
+    check('考场模式检查：摘要仅显示分数与扣分项数量，不显示逐条错误', /扣分项：/.test($$('#panel-check').textContent) && !/SB2:4 → KM1:14/.test($$('#panel-check').textContent), $$('#panel-check').textContent.slice(0, 150));
+    D.querySelector('[data-check-toggle]').click(); await sleep(30);
+    s = state();
+    check('考场模式检查：点击查看明细后才展开逐条错误', s.checkExpanded === true && $$all('#panel-check .error-list').length === 1 && $$all('#panel-check .error-item').length === 1 && /SB2:4 → KM1:14/.test($$('#panel-check .error-list').textContent) && /收起明细/.test(D.querySelector('[data-check-toggle]').textContent), JSON.stringify({ expanded: s.checkExpanded, items: $$all('#panel-check .error-item').length }));
+    D.querySelector('[data-check-toggle]').click(); await sleep(20);
+    check('考场模式检查：可再次收起明细', state().checkExpanded === false && $$all('#panel-check .error-list').length === 0, state().checkExpanded);
+
+    /* 考场模式短路：机械跳闸 + 简短提示，不给具体端子 */
+    clickTask('jog'); await sleep(50);
+    s = state();
+    check('考场内切换科目：器件复位、模式保持考场、独立接线区为空', s.taskId === 'jog' && s.mode === 'exam' && s.devices.QF1.closed === false && s.devices.QF2.closed === false && s.wires.length === 0, JSON.stringify({ task: s.taskId, mode: s.mode, qf1: s.devices.QF1.closed, wires: s.wires.length }));
+    clickSideTab('task');
+    clickPalette('L1');
+    clickTerminal('PWR:L1'); clickTerminal('PWR:L2'); await sleep(40);
+    s = state();
+    check('考场短路：直接短接触发故障与跳闸状态', s.sim.shortCircuit === true && !!s.fault && s.wires.length === 1, JSON.stringify({ short: s.sim.shortCircuit, fault: !!s.fault, wires: s.wires.length }));
+    check('考场短路：红圈标出故障点，但横幅不泄露具体端子', $$all('#layer-overlay .fault-ring').length >= 1 && !D.getElementById('fault-banner').hidden && /短路跳闸/.test(D.getElementById('fault-banner').textContent) && !/PWR:L1|PWR:L2|L1 相线|L2 相线|直接连通/.test(D.getElementById('fault-banner').textContent), D.getElementById('fault-banner').textContent);
+    check('考场短路：故障标签仅显示「短路跳闸」', $$all('#layer-overlay .fault-label').length >= 1 && [...$$all('#layer-overlay .fault-label')].every(t => t.textContent === '短路跳闸'), [...$$all('#layer-overlay .fault-label')].map(t => t.textContent).join('|'));
+    const shortWire = s.wires[s.wires.length - 1];
+    api.deleteWire(shortWire.id); await sleep(40);
+    s = state();
+    check('考场短路：删除短接线后故障与红圈消失', s.fault === null && s.sim.shortCircuit === false && $$all('#layer-overlay .fault-marker').length === 0 && D.getElementById('fault-banner').hidden, JSON.stringify({ fault: s.fault, markers: $$all('#layer-overlay .fault-marker').length }));
+
+    /* ---------- 9. 导入校验（非法文件不破坏原接线） ---------- */
+    clickSideTab('task');
+    clickMode('learning'); await sleep(30);
+    // 先恢复到科目一自动接好状态（22 根），用于验证「替换确认」与「非法文件不改动原接线」
+    confirmAuto(); await sleep(80);
+    const beforeImport = state().wires.length;
+    check('导入前准备：科目一已有一键自动接好的 22 根导线', beforeImport === 22 && state().taskId === 'jog' && state().mode === 'learning', JSON.stringify({ n: beforeImport, task: state().taskId, mode: state().mode }));
+    const input = D.getElementById('import-file');
+    async function importFileObj(name, content, expectModal) {
+      const h = api.toastHistory().length;
+      const modalWasHidden = D.getElementById('modal').hidden;
+      const file = new W.File([content], name, { type: 'application/json' });
+      const dt = new W.DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new W.Event('change', { bubbles: true }));
+      // File.text() 是真实异步读取：轮询等待页面给出结果（toast 历史增长，或确认框弹出）
+      for (let i = 0; i < 300; i++) {
+        await sleep(25);
+        if (api.toastHistory().length > h) { await sleep(60); break; }
+        if (D.getElementById('modal').hidden === false && modalWasHidden) { await sleep(30); break; }
+      }
+    }
+    await importFileObj('bad-version.json', JSON.stringify({ version: 2, taskId: 'jog', wires: [] }));
+    s = state();
+    check('导入：version 非法 → 拒绝且不改动现有接线', s.wires.length === beforeImport && s.wires.length === 22 && api.toastHistory().some(t => /导入失败/.test(t) && /version/.test(t)), JSON.stringify({ wires: s.wires.length, toast: api.toastHistory() }));
+    await importFileObj('bad-terminal.json', JSON.stringify({ version: 1, taskId: 'jog', wires: [{ from: 'PWR:L1', to: 'NOPE:1', color: 'L1' }] }));
+    s = state();
+    check('导入：未知端子 → 拒绝且不改动现有接线', s.wires.length === beforeImport && api.toastHistory().some(t => /导入失败/.test(t) && /未知端子/.test(t)), JSON.stringify({ wires: s.wires.length, toast: api.toastHistory() }));
+    await importFileObj('bad-color.json', JSON.stringify({ version: 1, taskId: 'jog', wires: [{ from: 'PWR:L1', to: 'QF1:L1', color: 'pink' }] }));
+    s = state();
+    check('导入：非法线色 → 拒绝且不改动现有接线', s.wires.length === beforeImport && api.toastHistory().some(t => /导入失败/.test(t) && /线色非法/.test(t)), JSON.stringify({ wires: s.wires.length, toast: api.toastHistory() }));
+    await importFileObj('bad-json.json', '{ not json');
+    s = state();
+    check('导入：非 JSON 文件 → 拒绝且不改动现有接线', s.wires.length === beforeImport && api.toastHistory().some(t => /导入失败/.test(t)), JSON.stringify({ wires: s.wires.length, toast: api.toastHistory() }));
+
+    const goodImport = {
+      app: 'electrician-sim', version: 1, taskId: 'jog', mode: 'learning', wireColor: 'control',
+      wires: [
+        { from: 'QF2:T1', to: 'FR:95', color: 'control' },
+        { from: 'FR:95', to: 'QF2:T1', color: 'control' },
+        { from: 'FR:96', to: 'SB1:1', color: 'control' },
+        { from: 'PWR:PE', to: 'M:PE', color: 'PE' },
+      ],
+    };
+    await importFileObj('good.json', JSON.stringify(goodImport));
+    check('导入：目标科目已有导线时弹出替换确认框', !D.getElementById('modal').hidden, 'modal 未打开');
+    D.getElementById('modal-confirm').click();
+    await sleep(60);
+    s = state();
+    check('导入：合法文件（含重复端子对）去重后替换，共 3 根', s.wires.length === 3 && s.taskId === 'jog' && s.check === null, JSON.stringify({ wires: s.wires, task: s.taskId }));
+    check('导入：去重重复端子对、保留合法线色并应用文件线色', s.wires.some(w => w.from === 'QF2:T1' && w.to === 'FR:95' && w.color === 'control') && s.wires.some(w => w.from === 'PWR:PE' && w.to === 'M:PE' && w.color === 'PE') && s.selectedColor === 'control' && s.wires.filter(w => (w.from === 'QF2:T1' && w.to === 'FR:95') || (w.from === 'FR:95' && w.to === 'QF2:T1')).length === 1, JSON.stringify(s.wires));
+    check('导入：成功后提示包含合并的重复组数', api.toastHistory().some(t => /已导入 3 根导线/.test(t) && /已合并 1 组重复端子对/.test(t)), JSON.stringify(api.toastHistory()));
+    validateCurrentRoutes('导入后');
+
+    // 导入属于其他科目的文件，自动切科
+    const otherFile = { version: 1, taskId: 'continuous', mode: 'learning', wireColor: 'control', wires: [{ from: 'QF2:T1', to: 'FR:95', color: 'control' }] };
+    // 目标科目二已有自动接好的 24 根，仍会确认
+    await importFileObj('other-task.json', JSON.stringify(otherFile));
+    check('导入：文件属于其他科目时提示目标科目与替换确认', !D.getElementById('modal').hidden && /连续运行/.test(D.getElementById('modal-body').textContent), D.getElementById('modal-body').textContent.slice(0, 100));
+    D.getElementById('modal-confirm').click();
+    await sleep(60);
+    s = state();
+    check('导入：确认后自动切换到目标科目并替换为 1 根', s.taskId === 'continuous' && s.wires.length === 1 && s.wires[0].from === 'QF2:T1' && s.wires[0].to === 'FR:95', JSON.stringify({ task: s.taskId, wires: s.wires }));
+    check('导入：换科后器件复位安全断电', s.devices.QF1.closed === false && s.devices.QF2.closed === false, JSON.stringify(s.devices));
+
+    /* ---------- 10. 导出与持久化 ---------- */
+    D.getElementById('btn-export').click(); await sleep(40);
+    check('导出：点击导出不报错并给出成功提示', api.toastHistory().some(t => /已导出 1 根导线/.test(t)), JSON.stringify(api.toastHistory()));
+    clickMode('exam'); await sleep(30);
+    // 在科目二保留 1 根导线的状态下刷新（新 iframe 模拟重载）
+    const savedRaw = localStorage.getItem(KEY);
+    let saved = null; try { saved = JSON.parse(savedRaw); } catch (e) {}
+    check('持久化：localStorage 写入版本 1、模式、科目、线色与分科导线', !!saved && saved.version === 1 && saved.mode === 'exam' && saved.taskId === 'continuous' && saved.wireColor === 'control' && Array.isArray(saved.wiresByTask.continuous) && saved.wiresByTask.continuous.length === 1, savedRaw ? savedRaw.slice(0, 180) : 'no data');
+
+    const frame2 = await new Promise((resolve, reject) => {
+      const f = document.createElement('iframe');
+      f.id = 'stage2'; f.title = '持久化重载测试'; f.style.cssText = 'position:absolute;left:-12000px;top:0;width:1680px;height:1080px;border:0';
+      const timer = setTimeout(() => reject(new Error('重载 iframe 超时')), 9000);
+      f.onload = () => { clearTimeout(timer); resolve(f); };
+      f.src = 'index.html?t=' + Math.random().toString(36).slice(2);
+      document.body.appendChild(f);
+    });
+    let api2 = null;
+    for (let i = 0; i < 160 && !api2; i++) { api2 = frame2.contentWindow.__elecSim; if (!api2) await sleep(25); }
+    const s2 = api2.getState();
+    check('持久化：重载后恢复考场模式、科目二、1 根导线与线色', s2.mode === 'exam' && s2.taskId === 'continuous' && s2.wires.length === 1 && s2.wires[0].from === 'QF2:T1' && s2.selectedColor === 'control', JSON.stringify({ mode: s2.mode, task: s2.taskId, wires: s2.wires, color: s2.selectedColor }));
+    check('持久化：重载后器件从安全断电状态开始，不恢复合闸/吸合', s2.devices.QF1.closed === false && s2.devices.QF2.closed === false && s2.devices.KM1.energized === false && s2.devices.SB2.pressed === false && s2.devices.FR.tripped === false, JSON.stringify(s2.devices));
+    const d2 = frame2.contentDocument;
+    check('持久化：重载后考场模式 UI 生效（无参考层、自动按钮禁用）', d2.querySelectorAll('#layer-ref .ref-wire').length === 0 && d2.getElementById('btn-auto').disabled === true && d2.getElementById('app').dataset.mode === 'exam', JSON.stringify({ ref: d2.querySelectorAll('#layer-ref .ref-wire').length, autoDisabled: d2.getElementById('btn-auto').disabled }));
+  } catch (err) {
+    results.push({ name: '测试流程异常', pass: false, detail: (err && err.stack ? err.stack : String(err)) });
+  }
+  finish();
+})();
+</script>
+</body>
+</html>
