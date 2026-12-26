@@ -67,9 +67,9 @@ const modalConfirm = $('modal-confirm');
 const state = {
   version: 1,
   mode: 'learning',              // learning | exam
-  taskId: 'jog',
+  taskId: 'k31-04',
   selectedColor: 'L1',
-  wiresByTask: { jog: [], continuous: [], 'forward-reverse': [] },
+  wiresByTask: { 'k31-04': [] },
   showRef: false,
   sideTab: 'task',               // task | diag | check | wires
   // 以下为运行时状态，不持久化
@@ -83,7 +83,7 @@ const state = {
   checkExpanded: false,
 };
 
-const deviceEls = { breakers: {}, kms: {}, relay: null, buttons: {}, lamps: {}, motor: null };
+const deviceEls = { breakers: {}, kms: {}, relay: null, buttons: {}, meters: {}, motor: null };
 const undoStacks = new Map(TASKS.map(t => [t.id, []]));
 const redoStacks = new Map(TASKS.map(t => [t.id, []]));
 const refRouteCache = new Map();
@@ -97,7 +97,7 @@ let activePointerButton = null;
 let frPressTimer = null;
 let modalConfirmHandler = null;
 let modalLastFocus = null;
-const tripTimers = { QF1: null, QF2: null };
+const tripTimers = { QF1: null };
 const openModalEls = {};
 
 /* ------------------------------------------------------------------ */
@@ -159,7 +159,7 @@ function hydrateState() {
 
   const taskIds = new Set(TASKS.map(t => t.id));
   state.mode = parsed.mode === 'exam' ? 'exam' : 'learning';
-  state.taskId = taskIds.has(parsed.taskId) ? parsed.taskId : 'jog';
+  state.taskId = taskIds.has(parsed.taskId) ? parsed.taskId : TASKS[0].id;
   state.selectedColor = WIRE_COLOR_BY_KEY[parsed.wireColor] ? parsed.wireColor : 'L1';
   state.showRef = state.mode === 'learning' && !!parsed.showRef;
 
@@ -257,7 +257,6 @@ function runSimulation(options = {}) {
       if (state.devices[qf]) state.devices[qf].closed = false;
     }
     state.devices.KM1.energized = false;
-    state.devices.KM2.energized = false;
     state.sim = sim;
     state.fault = sim.fault;
     if (trippedNew.length) {
@@ -273,7 +272,6 @@ function runSimulation(options = {}) {
     state.sim = sim;
     state.fault = null;
     state.devices.KM1.energized = !!sim.devices.KM1.energized;
-    state.devices.KM2.energized = !!sim.devices.KM2.energized;
   }
   renderAllDynamic();
 }
@@ -283,24 +281,31 @@ function runSimulation(options = {}) {
 /* ------------------------------------------------------------------ */
 function renderDevices() {
   const d = state.devices, sim = state.sim;
-  for (const id of ['QF1', 'QF2']) {
+  for (const id of ['QF1']) {
     const el = deviceEls.breakers[id];
     if (el) el.dataset.qfState = d[id].closed ? 'on' : 'off';
   }
-  for (const id of ['KM1', 'KM2']) {
+  for (const id of ['KM1']) {
     const el = deviceEls.kms[id];
     const on = !!(sim && sim.devices && sim.devices[id] && sim.devices[id].energized);
     if (el) el.dataset.energized = on ? 'true' : 'false';
   }
   if (deviceEls.relay) deviceEls.relay.dataset.frState = d.FR.tripped ? 'tripped' : 'normal';
-  for (const id of ['SB1', 'SB2', 'SB3']) {
+  for (const id of ['SB1', 'SB2']) {
     const el = deviceEls.buttons[id];
     if (el) el.dataset.pressed = d[id].pressed ? 'true' : 'false';
   }
-  for (const id of ['HL1', 'HL2']) {
-    const el = deviceEls.lamps[id];
-    const lit = !!(sim && sim.lights && sim.lights[id] && sim.lights[id].lit);
-    if (el) el.dataset.lit = lit ? 'true' : 'false';
+  // 电流表：读数来自 sim.meters（TA 二次侧闭合 + 电机运行 → 约 1.15 A，否则 0.00 A）
+  for (const id of ['A1', 'A2', 'A3']) {
+    const el = deviceEls.meters[id];
+    if (!el) continue;
+    const raw = sim && sim.meters ? Number(sim.meters[id]) : 0;
+    const reading = Number.isFinite(raw) && raw > 0 ? raw : 0;
+    el.dataset.live = reading > 0 ? 'true' : 'false';
+    const readout = el.querySelector('.ammeter-readout');
+    if (readout) readout.textContent = reading.toFixed(2) + ' A';
+    const needle = el.querySelector('.meter-needle');
+    if (needle) needle.style.transform = 'rotate(' + (-62 + clamp(reading / 5, 0, 1) * 110).toFixed(1) + 'deg)';
   }
   if (deviceEls.motor) {
     let motorState = 'stopped';
@@ -649,7 +654,7 @@ function renderTaskPanel() {
       + '<p class="panel-sub">' + esc(t.summary) + '</p>'
       + '<div class="exam-note"><strong>考场模式要求</strong>仅显示题目要求。端子悬停说明、带电高亮、实时诊断与参考接线均已关闭；短路时只保留机械跳闸与简短提示；「检查接线」的结果明细默认折叠。</div>'
       + '<div class="section-title teal">可用操作</div>'
-      + '<div class="info-card"><strong>接线：</strong>选线色 → 点击起点端子 → 点击终点端子。<br><strong>器件：</strong>点击 QF1 / QF2 拨柄合分闸；按住 SB1 / SB2 / SB3；点击 FR 的 STOP / RESET。<br><strong>检查：</strong>完成接线后点击右上角「检查接线」。</div>';
+      + '<div class="info-card"><strong>接线：</strong>选线色 → 点击起点端子 → 点击终点端子。<br><strong>器件：</strong>点击 QF1 拨柄合分闸；按住 SB1（绿色启动，常开）或 SB2（红色停止，常闭）；点击 FR 的 STOP / RESET。<br><strong>检查：</strong>完成接线后点击右上角「检查接线」。</div>';
     return;
   }
   panelTask.innerHTML =
@@ -661,7 +666,7 @@ function renderTaskPanel() {
     + '<div class="section-title teal">接线要点</div>'
     + '<ul class="keypoints">' + t.keyPoints.map(k => '<li>' + esc(k) + '</li>').join('') + '</ul>'
     + '<div class="section-title amber">线色规范</div>'
-    + '<div class="info-card">主回路按所带电源相色：L1 黄、L2 绿、L3 红；N 进线淡蓝；PE 黄绿双色；QF2 出线 T1/T2 之后的控制线全部为黑色。' + legendChips() + '</div>'
+    + '<div class="info-card">主回路按所带电源相色：L1 黄、L2 绿、L3 红；PWR:PE → M:PE 用黄绿双色。QF1 出线到 FU2 进线（FU2:1 黄、FU2:3 绿）按相色，FU2:2 / FU2:4 之后的控制线全部为黑色；TA 二次侧 S1/S2 与电流表的连线全为黑色（本图控制回路取 L1/L2 两相，不用 N 线）。' + legendChips() + '</div>'
     + '<div class="section-title">评分</div>'
     + '<div class="info-card">拓扑 80 分 + 线色 20 分。每处缺失/多余连接扣 5 分，每根错色导线扣 5 分，扣至该项 0 分为止；存在短路时本次检查 0 分。</div>';
 }
@@ -678,9 +683,9 @@ function renderDiagPanel() {
     panelDiag.innerHTML =
       '<div class="panel-badge-row"><span class="badge badge-amber">诊断已关闭</span></div>'
       + '<h2 class="panel-title">考场模式</h2>'
-      + '<div class="exam-note"><strong>不提供实时教学诊断</strong>带电导线高亮、端子电位、线圈电压与逐步说明均已隐藏。请观察接触器吸合指示、指示灯、电机转向和断路器状态，自行判断电路是否按题目要求工作。</div>'
+      + '<div class="exam-note"><strong>不提供实时教学诊断</strong>带电导线高亮、端子电位、线圈电压、电流表读数文字与逐步说明均已隐藏。请观察接触器吸合指示、电流表指针、电机转向和断路器状态，自行判断电路是否按题目要求工作。</div>'
       + '<div class="section-title amber">可以观察的机械反馈</div>'
-      + '<div class="info-card">QF1 / QF2 拨柄与 ON/OFF 状态窗、KM1 / KM2 吸合指示舌与主触点窗口、FR 脱扣指示、SB1 / SB2 / SB3 按压、HL1 / HL2 亮灭、电动机正转 / 反转 / 缺相停转。</div>';
+      + '<div class="info-card">QF1 拨柄与 ON/OFF 状态窗、KM1 吸合指示舌与主触点窗口、FR 脱扣指示、SB1 / SB2 按压、电流表 A1–A3 指针偏转、电动机 M 正转 / 缺相停转。</div>';
     return;
   }
   const sim = state.sim;
@@ -689,14 +694,14 @@ function renderDiagPanel() {
   const motorVal = sim.motor.running
     ? (sim.motor.direction === 'forward' ? '正转' : '反转') + ' · ' + Math.abs(sim.motor.rpm) + ' r/min'
     : sim.motor.phaseLoss ? '缺相停转' : '停止';
-  const lampVal = (sim.lights.HL1.lit ? 'HL1 ' + sim.lights.HL1.voltage + 'V' : 'HL1 灭') + ' / ' + (sim.lights.HL2.lit ? 'HL2 ' + sim.lights.HL2.voltage + 'V' : 'HL2 灭');
+  const meters = sim.meters || { A1: 0, A2: 0, A3: 0 };
+  const meterVal = 'A1 ' + Number(meters.A1 || 0).toFixed(2) + ' / A2 ' + Number(meters.A2 || 0).toFixed(2) + ' / A3 ' + Number(meters.A3 || 0).toFixed(2) + ' A';
+  const meterLive = Number(meters.A1 || 0) > 0 || Number(meters.A2 || 0) > 0 || Number(meters.A3 || 0) > 0;
   const cards = [
     { label: 'QF1 主回路', value: d.QF1.closed ? 'ON 合闸' : 'OFF 分闸', cls: d.QF1.closed ? 'is-on' : 'is-off' },
-    { label: 'QF2 控制回路', value: d.QF2.closed ? 'ON 合闸' : 'OFF 分闸', cls: d.QF2.closed ? 'is-on' : 'is-off' },
-    { label: 'KM1 线圈', value: sim.coils.KM1.active ? sim.coils.KM1.voltage + 'V 吸合' : '未吸合', cls: sim.coils.KM1.active ? 'is-on' : 'is-off' },
-    { label: 'KM2 线圈', value: sim.coils.KM2.active ? sim.coils.KM2.voltage + 'V 吸合' : '未吸合', cls: sim.coils.KM2.active ? 'is-on' : 'is-off' },
+    { label: 'KM1 线圈', value: sim.coils.KM1.active ? sim.coils.KM1.voltage + 'V ' + (sim.coils.KM1.type || '') + ' 吸合' : '未吸合', cls: sim.coils.KM1.active ? 'is-on' : 'is-off' },
+    { label: '电流表 A1–A3', value: meterVal, cls: meterLive ? 'is-on' : 'is-off' },
     { label: '电动机 M', value: motorVal, cls: sim.motor.running ? 'is-on' : sim.motor.phaseLoss ? 'is-warn' : 'is-off' },
-    { label: '指示灯 HL', value: lampVal, cls: (sim.lights.HL1.lit || sim.lights.HL2.lit) ? 'is-on' : 'is-off' },
   ];
   const msgs = (sim.messages || []).map(m => '<div class="msg-item ' + msgClass(m) + '"><span class="msg-bullet"></span><span>' + esc(m) + '</span></div>').join('');
   let meta;
@@ -1058,7 +1063,7 @@ function requestAutoWire() {
   const n = currentWires().length;
   openConfirm({
     title: '一键自动接好？',
-    body: '<p>将用【' + esc(task.title) + '】的标准参考接线替换当前 <b>' + n + '</b> 根导线，共接入 <b>' + refs.length + '</b> 根并自动使用正确线色。</p><p>当前科目的撤销/重做历史会被清空；完成后自动合上 QF2、QF1 通电演示。之后可点按 SB2 启动、SB1 停止。</p>',
+    body: '<p>将用【' + esc(task.title) + '】的标准参考接线替换当前 <b>' + n + '</b> 根导线，共接入 <b>' + refs.length + '</b> 根并自动使用正确线色。</p><p>当前科目的撤销/重做历史会被清空；完成后自动合上 QF1 通电演示。之后可点按绿色 SB1 启动（自锁），按红色 SB2 停止。</p>',
     confirmLabel: '自动接好并通电',
     success: true,
     onConfirm: () => {
@@ -1071,12 +1076,11 @@ function requestAutoWire() {
       state.checkResult = null;
       state.checkExpanded = false;
       state.devices = createDefaultDevices(false);
-      state.devices.QF2.closed = true;
       state.devices.QF1.closed = true;
       recomputeRoutes();
       runSimulation({ quiet: true });
       saveState();
-      toast('已自动接好并合闸（先 QF2、后 QF1）：按住或点按 SB2 试试；SB1 停止', 'success', 4200);
+      toast('已自动接好并合上 QF1：点按绿色 SB1 启动（自锁），按红色 SB2 停止', 'success', 4200);
     },
   });
 }
@@ -1267,7 +1271,7 @@ function toggleQF(id) {
   state.devices[id].closed = !state.devices[id].closed;
   const closed = state.devices[id].closed;
   runSimulation();
-  if (!state.fault) toast('QF' + (id === 'QF1' ? '1' : '2') + (closed ? ' 已合闸' : ' 已分闸'), closed ? 'success' : 'info', 1600);
+  if (!state.fault) toast(id + (closed ? ' 已合闸' : ' 已分闸'), closed ? 'success' : 'info', 1600);
 }
 
 function setButtonPressed(id, pressed) {
@@ -1535,24 +1539,27 @@ function buildStaticSvg() {
   layerOverlay.innerHTML = '';
 
   deviceEls.breakers.QF1 = layerComponents.querySelector('.breaker[data-comp="QF1"]');
-  deviceEls.breakers.QF2 = layerComponents.querySelector('.breaker[data-comp="QF2"]');
   deviceEls.kms.KM1 = layerComponents.querySelector('.contactor[data-km="KM1"]');
-  deviceEls.kms.KM2 = layerComponents.querySelector('.contactor[data-km="KM2"]');
   deviceEls.relay = layerComponents.querySelector('.relay[data-comp="FR"]');
   deviceEls.buttons.SB1 = layerComponents.querySelector('.pushbutton[data-button="SB1"]');
   deviceEls.buttons.SB2 = layerComponents.querySelector('.pushbutton[data-button="SB2"]');
-  deviceEls.buttons.SB3 = layerComponents.querySelector('.pushbutton[data-button="SB3"]');
-  deviceEls.lamps.HL1 = layerComponents.querySelector('.lamp[data-comp="HL1"]');
-  deviceEls.lamps.HL2 = layerComponents.querySelector('.lamp[data-comp="HL2"]');
+  deviceEls.meters.A1 = layerComponents.querySelector('.ammeter[data-meter="A1"]');
+  deviceEls.meters.A2 = layerComponents.querySelector('.ammeter[data-meter="A2"]');
+  deviceEls.meters.A3 = layerComponents.querySelector('.ammeter[data-meter="A3"]');
   deviceEls.motor = layerComponents.querySelector('.motor[data-comp="M"]');
 
-  for (const id of ['QF1', 'QF2']) {
+  for (const id of ['QF1']) {
     const el = deviceEls.breakers[id];
-    if (el) { el.setAttribute('tabindex', '0'); el.setAttribute('role', 'button'); el.setAttribute('aria-label', (id === 'QF1' ? '主回路断路器 QF1' : '控制回路断路器 QF2') + '，按回车或空格切换 ON/OFF'); }
+    if (el) { el.setAttribute('tabindex', '0'); el.setAttribute('role', 'button'); el.setAttribute('aria-label', '主回路断路器 QF1，按回车或空格切换 ON/OFF'); }
   }
-  for (const id of ['SB1', 'SB2', 'SB3']) {
+  for (const id of ['SB1', 'SB2']) {
     const el = deviceEls.buttons[id];
-    if (el) { el.setAttribute('tabindex', '0'); el.setAttribute('role', 'button'); el.setAttribute('aria-label', COMPONENT_BY_ID[id].name + '，按住闭合，松开弹起'); }
+    if (el) {
+      const name = COMPONENT_BY_ID[id]?.name || id;
+      el.setAttribute('tabindex', '0');
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-label', name + (id === 'SB1' ? '（常开 NO 3-4），按住闭合，松开弹起' : '（常闭 NC 1-2），按住断开，松开闭合'));
+    }
   }
   for (const sel of ['.fr-stop', '.fr-reset']) {
     const el = layerComponents.querySelector(sel);
@@ -1584,9 +1591,11 @@ window.__elecSim = {
     devices: JSON.parse(JSON.stringify(state.devices)),
     sim: state.sim ? {
       shortCircuit: state.sim.shortCircuit, tripped: state.sim.tripped, iterations: state.sim.iterations, stable: state.sim.stable,
-      km: { KM1: state.sim.devices.KM1.energized, KM2: state.sim.devices.KM2.energized },
-      lamps: { HL1: state.sim.lights.HL1.lit, HL2: state.sim.lights.HL2.lit },
-      motor: { running: state.sim.motor.running, direction: state.sim.motor.direction, phaseLoss: state.sim.motor.phaseLoss },
+      km: { KM1: !!(state.sim.devices && state.sim.devices.KM1 && state.sim.devices.KM1.energized) },
+      coils: state.sim.coils ? { KM1: { active: !!state.sim.coils.KM1.active, voltage: state.sim.coils.KM1.voltage, type: state.sim.coils.KM1.type } } : null,
+      meters: { A1: Number(state.sim.meters?.A1 || 0), A2: Number(state.sim.meters?.A2 || 0), A3: Number(state.sim.meters?.A3 || 0) },
+      lamps: { HL1: false, HL2: false },
+      motor: { running: state.sim.motor.running, direction: state.sim.motor.direction, phaseLoss: state.sim.motor.phaseLoss, current: state.sim.motor.current, rpm: state.sim.motor.rpm },
       liveWireIds: state.sim.liveWireIds,
     } : null,
     fault: state.fault ? { label: state.fault.label, message: state.fault.message, wireIds: state.fault.wireIds, trip: state.fault.trip } : null,

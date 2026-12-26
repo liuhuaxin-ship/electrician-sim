@@ -1,6 +1,7 @@
 // components.js — 固定布局、端子元数据与高精度 SVG 拟物元件渲染
+// K31-04 试点布局：2000×1240，四排导轨、主回路自上而下、控制回路居中、互感器/电流表居右
 
-export const BOARD = { width: 1760, height: 1000, grid: 8 };
+export const BOARD = { width: 2000, height: 1240, grid: 8 };
 
 /** 导线颜色定义：六种线色严格对应国标习惯与本项目判定口径 */
 export const WIRE_COLORS = [
@@ -13,9 +14,11 @@ export const WIRE_COLORS = [
 ];
 
 export const RAILS = [
-  { y: 144, x: 12, w: 1736 },
-  { y: 464, x: 12, w: 1736 },
-  { y: 804, x: 12, w: 1736 },
+  { y: 160, x: 12, w: 1976 },
+  { y: 408, x: 12, w: 1976 },
+  { y: 672, x: 12, w: 1976 },
+  { y: 896, x: 12, w: 1976 },
+  { y: 1096, x: 12, w: 1976 },
 ];
 
 const P = (comp, port, x, y, side, name, kind, desc) => ({ id: `${comp}:${port}`, comp, port, x, y, side, name, kind, desc });
@@ -24,106 +27,131 @@ const P = (comp, port, x, y, side, name, kind, desc) => ({ id: `${comp}:${port}`
 /* 元件几何与端口（坐标全部为 8 的倍数，端口位于壳体边缘）              */
 /* ------------------------------------------------------------------ */
 const powerPorts = [
-  P('PWR', 'L1', 256, 80, 'right', 'L1 相线（黄）', 'source', '三相电源 L1 母排。主回路用黄色线；控制回路经 QF2 的 L 极取电。'),
-  P('PWR', 'L2', 256, 104, 'right', 'L2 相线（绿）', 'source', '三相电源 L2 母排，主回路用绿色线。'),
-  P('PWR', 'L3', 256, 128, 'right', 'L3 相线（红）', 'source', '三相电源 L3 母排，主回路用红色线。'),
-  P('PWR', 'N', 256, 152, 'right', 'N 中性线（淡蓝）', 'source', '工作零线 N 母排。接 QF2 的 N 极进线用淡蓝线；控制回路经 QF2:T2 后按控制线黑色。'),
-  P('PWR', 'PE', 256, 176, 'right', 'PE 保护接地（黄绿双色）', 'source', '保护接地母排，只接电动机 PE 与需要接地的金属外壳，用黄绿双色线，严禁与 N 短接。'),
+  P('PWR', 'L1', 256, 96, 'right', 'L1 相线（黄）', 'source', '三相电源 L1 母排：经 QF1 第 1 极 → FU1:1，是主回路 L1 相（黄线）的源头。'),
+  P('PWR', 'L2', 256, 120, 'right', 'L2 相线（绿）', 'source', '三相电源 L2 母排：经 QF1 第 2 极 → FU1:3，主回路 L2 相用绿色线。'),
+  P('PWR', 'L3', 256, 144, 'right', 'L3 相线（红）', 'source', '三相电源 L3 母排：经 QF1 第 3 极 → FU1:5，主回路 L3 相用红色线。'),
+  P('PWR', 'N', 256, 168, 'right', 'N 中性线（淡蓝）', 'source', '工作零线 N 母排。K31-04 的控制回路为 380V 两相取电（L1/L2），不使用 N 线。'),
+  P('PWR', 'PE', 256, 192, 'right', 'PE 保护接地（黄绿双色）', 'source', '保护接地母排：只接电动机外壳 M:PE，用黄绿双色线，严禁与 N 或相线短接。'),
 ];
 
-const qf1Xs = [552, 608, 664];
+const qf1Xs = [384, 440, 496];
 const qf1Ports = [
-  ...qf1Xs.map((x, i) => P('QF1', `L${i + 1}`, x, 56, 'top', `${['L1', 'L2', 'L3'][i]} 进线端`, 'in', `QF1 第 ${i + 1} 极进线端，来自电源排 ${['L1', 'L2', 'L3'][i]}（${['黄', '绿', '红'][i]}线）。拨柄 ON 时与 T${i + 1} 导通。`)),
-  ...qf1Xs.map((x, i) => P('QF1', `T${i + 1}`, x, 216, 'bottom', `${['T1', 'T2', 'T3'][i]} 出线端`, 'out', `QF1 第 ${i + 1} 极出线端，合闸时带 ${['L1', 'L2', 'L3'][i]} 电位，接热继电器 FR 的 ${['L1', 'L2', 'L3'][i]}。`)),
+  ...qf1Xs.map((x, i) => P('QF1', `L${i + 1}`, x, 88, 'top', `L${i + 1} 进线端`, 'in', `QF1 第 ${i + 1} 极进线端，来自电源排 PWR:L${i + 1}（${['黄', '绿', '红'][i]}线）。拨柄 ON 时与 T${i + 1} 导通。`)),
+  ...qf1Xs.map((x, i) => P('QF1', `T${i + 1}`, x, 248, 'bottom', `T${i + 1} 出线端`, 'out', [
+    'QF1 第 1 极出线端，合闸时带 L1 电位：一路向下经 FU1:1 给主回路，另一路向右经 FU2:1 给控制回路（黄线）。',
+    'QF1 第 2 极出线端，合闸时带 L2 电位：一路经 FU1:3 给主回路，另一路经 FU2:3 给控制回路（绿线）。',
+    'QF1 第 3 极出线端，合闸时带 L3 电位，接 FU1:5（红线）。',
+  ][i])),
 ];
 
-const qf2Ports = [
-  P('QF2', 'L', 1096, 72, 'top', 'L 极进线', 'in', 'QF2 控制回路 L 极进线，取自电源排 PWR:L1，用黄色线。'),
-  P('QF2', 'N', 1160, 72, 'top', 'N 极进线', 'in', 'QF2 控制回路 N 极进线，取自电源排 PWR:N，用淡蓝色线。'),
-  P('QF2', 'T1', 1096, 200, 'bottom', 'T1 控制火线出线', 'out', 'QF2 合闸时输出 220V 控制火线（L），此端之后全部为控制线，用黑色线。'),
-  P('QF2', 'T2', 1160, 200, 'bottom', 'T2 控制零线出线', 'out', 'QF2 合闸时输出控制零线（N），此端之后属控制回路，用黑色线。'),
+const fu1Xs = [336, 376, 416];
+const fu1Ports = [
+  ...fu1Xs.map((x, i) => P('FU1', ['1', '3', '5'][i], x, 336, 'top', `${['1', '3', '5'][i]} 进线端`, 'in', `FU1 第 ${i + 1} 相熔断器进线端，接 QF1:T${i + 1}（${['L1 黄', 'L2 绿', 'L3 红'][i]}线）；熔体完好时与 ${['2', '4', '6'][i]} 端直通。`)),
+  ...fu1Xs.map((x, i) => P('FU1', ['2', '4', '6'][i], x, 480, 'bottom', `${['2', '4', '6'][i]} 出线端`, 'out', `FU1 第 ${i + 1} 相熔断器出线端，接 KM1:L${i + 1}（接触器主触点进线）；经熔体与 ${['1', '3', '5'][i]} 端导通。`)),
+];
+
+const fu2Ports = [
+  P('FU2', '1', 696, 336, 'top', '1 进线端（L1 支路）', 'in', 'FU2 第 1 个熔断器进线端：从 QF1:T1 取 L1 相电（黄线）。'),
+  P('FU2', '3', 760, 336, 'top', '3 进线端（L2 支路）', 'in', 'FU2 第 2 个熔断器进线端：从 QF1:T2 取 L2 相电（绿线）。'),
+  P('FU2', '2', 696, 480, 'bottom', '2 出线端（去 FR:95）', 'out', 'FU2 第 1 个熔断器出线端，接 FR:95；此端之后为控制线，用黑色线。'),
+  P('FU2', '4', 760, 480, 'bottom', '4 出线端（接 KM1:A2）', 'out', 'FU2 第 2 个熔断器出线端，接 KM1:A2（线圈出线端），用黑色线。'),
 ];
 
 function contactorPorts(id, xs, y) {
   // 端口 ID 使用电气编号（13/14/21/22），显示名保留 NO/NC 说明
   const idsTop = ['L1', 'L2', 'L3', '13', '21', 'A1'];
   const idsBottom = ['T1', 'T2', 'T3', '14', '22', 'A2'];
-  const namesTop = ['L1', 'L2', 'L3', '13NO', '21NC', 'A1'];
-  const namesBottom = ['T1', 'T2', 'T3', '14NO', '22NC', 'A2'];
+  const namesTop = ['L1', 'L2', 'L3', '13NO 常开', '21NC 常闭（不用）', 'A1 线圈'];
+  const namesBottom = ['T1', 'T2', 'T3', '14NO 常开', '22NC 常闭（不用）', 'A2 线圈'];
   const descTop = [
-    '主触点进线 L1，接热继电器 FR:T1（L1 相，黄线）。',
-    '主触点进线 L2，接热继电器 FR:T2（L2 相，绿线）。',
-    '主触点进线 L3，接热继电器 FR:T3（L3 相，红线）。',
-    '辅助常开触点 13NO：与 14NO 配对。线圈吸合时闭合，用于自锁或反转自锁支路。',
-    '辅助常闭触点 21NC：与 22NC 配对。线圈未吸合时闭合，串入对方线圈支路作电气互锁。',
-    '线圈接线端 A1（线圈首端），接控制火线侧；A1 与 A2 形成回路时接触器吸合。',
+    '主触点进线 L1，接 FU1:2（L1 相，黄线）。',
+    '主触点进线 L2，接 FU1:4（L2 相，绿线）。',
+    '主触点进线 L3，接 FU1:6（L3 相，红线）。',
+    '辅助常开触点 13NO：与 14NO 配对，线圈吸合时闭合。K31-04 中把 13 接到 SB1:3，作为自锁支路上端（与 SB1 并联）。',
+    '辅助常闭触点 21NC：与 22NC 配对。K31-04 没有互锁，参考接线不使用。',
+    '线圈接线端 A1（进线端）：接 SB1:4，并与自锁触点 14NO 汇合；A1 与 A2 之间形成 380V 回路时接触器吸合。口诀：A1 进线、A2 出线。',
   ];
   const descBottom = [
-    '主触点出线 T1：吸合时与 L1 导通，去电动机或换相。',
-    '主触点出线 T2：吸合时与 L2 导通。',
-    '主触点出线 T3：吸合时与 L3 导通。',
-    '辅助常开触点 14NO：与 13NO 配对。线圈吸合时与 13NO 闭合；自锁时 14 接到线圈 A1 侧。',
-    '辅助常闭触点 22NC：与 21NC 配对。线圈未吸合时与 21NC 导通；互锁时接对方线圈支路。',
-    '线圈接线端 A2（线圈末端），接控制零线 QF2:T2；220V 线圈也可在 A1/A2 间接两个不同相线（380V）。',
+    '主触点出线 T1：吸合时与 L1 导通，接 TA1 一次侧 P1（L1 相）。',
+    '主触点出线 T2：吸合时与 L2 导通，接 TA2 一次侧 P1（L2 相）。',
+    '主触点出线 T3：吸合时与 L3 导通，接 TA3 一次侧 P1（L3 相）。',
+    '辅助常开触点 14NO：与 13NO 配对。自锁时 14 接回到线圈进线端 A1，与 SB1:4 汇合。',
+    '辅助常闭触点 22NC：与 21NC 配对。K31-04 参考接线不使用。',
+    '线圈接线端 A2（出线端）：接 FU2:4（L2 相熔断器出线），回到控制电源另一相（黑线）。',
   ];
   const ports = [];
   xs.forEach((x, i) => {
-    ports.push(P(id, idsTop[i], x, y, 'top', namesTop[i] + (namesTop[i] === '13NO' ? ' 常开' : namesTop[i] === '21NC' ? ' 常闭' : namesTop[i] === 'A1' ? ' 线圈' : ''), namesTop[i] === '13NO' ? 'NO' : namesTop[i] === '21NC' ? 'NC' : namesTop[i] === 'A1' ? 'coil' : 'main', descTop[i]));
-    ports.push(P(id, idsBottom[i], x, y + 200, 'bottom', namesBottom[i] + (namesBottom[i] === '14NO' ? ' 常开' : namesBottom[i] === '22NC' ? ' 常闭' : namesBottom[i] === 'A2' ? ' 线圈' : ''), namesBottom[i] === '14NO' ? 'NO' : namesBottom[i] === '22NC' ? 'NC' : namesBottom[i] === 'A2' ? 'coil' : 'main', descBottom[i]));
+    ports.push(P(id, idsTop[i], x, y, 'top', namesTop[i], idsTop[i] === '13' ? 'NO' : idsTop[i] === '21' ? 'NC' : idsTop[i] === 'A1' ? 'coil' : 'main', descTop[i]));
+    ports.push(P(id, idsBottom[i], x, y + 200, 'bottom', namesBottom[i], idsBottom[i] === '14' ? 'NO' : idsBottom[i] === '22' ? 'NC' : idsBottom[i] === 'A2' ? 'coil' : 'main', descBottom[i]));
   });
   return ports;
 }
 
+function ctPorts(id, x, y) {
+  const idx = id.slice(2);
+  const meter = 'A' + idx;
+  return [
+    P(id, 'P1', x + 48, y, 'top', 'P1 一次侧进线', 'main', `${id} 一次侧进线端 P1：主回路导线从互感器铁芯中穿过（穿芯 1 匝），接 KM1:T${idx}；与 P2 直通。`),
+    P(id, 'P2', x + 48, y + 128, 'bottom', 'P2 一次侧出线', 'main', `${id} 一次侧出线端 P2：接热继电器 FR:L${idx}（一次侧串在 ${['U', 'V', 'W'][Number(idx) - 1]} 相主回路中）。`),
+    P(id, 'S1', x + 152, y + 40, 'right', 'S1 二次侧', 'ct', `${id} 二次侧端子 S1：接电流表 ${meter}:1（黑线）。二次侧经电流表闭合后才有感应电流，严禁开路。`),
+    P(id, 'S2', x + 152, y + 88, 'right', 'S2 二次侧', 'ct', `${id} 二次侧端子 S2：接电流表 ${meter}:2（黑线），与 S1 一起接到同一块电流表。`),
+  ];
+}
+
+function meterPorts(id, x, y) {
+  const idx = id.slice(1);
+  return [
+    P(id, '1', x, y + 40, 'left', '1 进线端', 'meter', `${id} 电流表进线端 1：接 TA${idx}:S1（二次侧 S1，黑线）。`),
+    P(id, '2', x, y + 88, 'left', '2 出线端', 'meter', `${id} 电流表出线端 2：接 TA${idx}:S2（二次侧 S2，黑线）。电流表串联在二次侧回路中。`),
+  ];
+}
+
+const frX = 608, frY = 800;
 const frPorts = [
-  P('FR', 'L1', 760, 360, 'top', 'L1 主回路进线', 'main', '热继电器主回路 L1 进线，接 QF1:T1（黄线）。'),
-  P('FR', 'L2', 792, 360, 'top', 'L2 主回路进线', 'main', '热继电器主回路 L2 进线，接 QF1:T2（绿线）。'),
-  P('FR', 'L3', 824, 360, 'top', 'L3 主回路进线', 'main', '热继电器主回路 L3 进线，接 QF1:T3（红线）。'),
-  P('FR', '95', 872, 360, 'top', '95 常闭控制触点', 'NC', 'FR 控制触点 95：与 96 构成常闭（NC）。未脱扣时 95-96 闭合，串联在控制回路最前端作为过载保护。'),
-  P('FR', '97', 904, 360, 'top', '97 常开控制触点', 'NO', 'FR 控制触点 97：与 98 构成常开（NO），脱扣后闭合，可用于报警；本模拟器参考接线不使用。'),
-  P('FR', 'T1', 760, 552, 'bottom', 'T1 主回路出线', 'main', '热继电器主回路 L1 出线，接 KM1:L1 与 KM2:L1（黄线）。'),
-  P('FR', 'T2', 792, 552, 'bottom', 'T2 主回路出线', 'main', '热继电器主回路 L2 出线，接 KM1:L2 与 KM2:L2（绿线）。'),
-  P('FR', 'T3', 824, 552, 'bottom', 'T3 主回路出线', 'main', '热继电器主回路 L3 出线，接 KM1:L3 与 KM2:L3（红线）。'),
-  P('FR', '96', 872, 552, 'bottom', '96 常闭控制触点', 'NC', 'FR 控制触点 96：与 95 构成常闭（NC）。未脱扣时与 95 导通，接到 SB1 的 1 端。'),
-  P('FR', '98', 904, 552, 'bottom', '98 常开控制触点', 'NO', 'FR 控制触点 98：与 97 构成常开（NO），脱扣后与 97 导通；参考接线不使用。'),
+  P('FR', 'L1', frX + 24, frY, 'top', 'L1 主回路进线', 'main', '热继电器主回路 L1 进线，接 TA1:P2（L1 相，黄线）。'),
+  P('FR', 'L2', frX + 56, frY, 'top', 'L2 主回路进线', 'main', '热继电器主回路 L2 进线，接 TA2:P2（L2 相，绿线）。'),
+  P('FR', 'L3', frX + 88, frY, 'top', 'L3 主回路进线', 'main', '热继电器主回路 L3 进线，接 TA3:P2（L3 相，红线）。'),
+  P('FR', '95', frX + 136, frY, 'top', '95 常闭控制触点（进）', 'NC', 'FR 控制触点 95（95 进）：接 FU2:2；与 96 构成常闭（NC），未脱扣时 95-96 闭合，串在控制回路最前端作过载保护。'),
+  P('FR', '97', frX + 168, frY, 'top', '97 常开控制触点', 'NO', 'FR 控制触点 97：与 98 构成常开（NO），脱扣后闭合，可用于报警；K31-04 参考接线不使用。'),
+  P('FR', 'T1', frX + 24, frY + 192, 'bottom', 'T1 主回路出线', 'main', '热继电器主回路 L1 出线，接电动机 M:U（黄线）。'),
+  P('FR', 'T2', frX + 56, frY + 192, 'bottom', 'T2 主回路出线', 'main', '热继电器主回路 L2 出线，接电动机 M:V（绿线）。'),
+  P('FR', 'T3', frX + 88, frY + 192, 'bottom', 'T3 主回路出线', 'main', '热继电器主回路 L3 出线，接电动机 M:W（红线）。'),
+  P('FR', '96', frX + 136, frY + 192, 'bottom', '96 常闭控制触点（出）', 'NC', 'FR 控制触点 96（96 出）：与 95 构成常闭（NC），未脱扣时与 95 导通，接停止按钮 SB2:1。口诀：FR 95 进、96 出。'),
+  P('FR', '98', frX + 168, frY + 192, 'bottom', '98 常开控制触点', 'NO', 'FR 控制触点 98：与 97 构成常开（NO），脱扣后与 97 导通；K31-04 参考接线不使用。'),
 ];
 
 function buttonPorts(id, xs, y, kind, label) {
   const up = kind === 'NC' ? ['1', '2'] : ['3', '4'];
+  const verb = kind === 'NC' ? '常闭 NC，无铁片为常闭：未按下时 1-2 闭合，按下断开' : '常开 NO，有铁片为常开：未按下时 3-4 断开，按住时闭合';
   return [
-    P(id, up[0], xs[0], y, 'top', `${up[0]} 端（${kind}）`, kind, `${label}：${up[0]}-${up[1]} 为${kind === 'NC' ? '常闭' : '常开'}触点，${kind === 'NC' ? '未按下时闭合，按下时断开' : '未按下时断开，按住时闭合'}。`),
-    P(id, up[1], xs[1], y, 'top', `${up[1]} 端（${kind}）`, kind, `${label}：与 ${up[0]} 配对的${kind === 'NC' ? '常闭' : '常开'}触点。`),
-    P(id, up[0], xs[0], y + 136, 'bottom', `${up[0]} 端（${kind}）`, kind, `${label} 的 ${up[0]} 端（下侧引出）。`),
-    P(id, up[1], xs[1], y + 136, 'bottom', `${up[1]} 端（${kind}）`, kind, `${label} 的 ${up[1]} 端（下侧引出）。`),
-  ];
-}
-
-function lampPorts(id, x, colorName) {
-  return [
-    P(id, 'X1', x, 728, 'top', 'X1 灯座进线', 'lamp', `${id} ${colorName}指示灯 X1 端。与 X2 之间加额定电压时发光；参考接法并联在线圈两端。`),
-    P(id, 'X2', x, 856, 'bottom', 'X2 灯座出线', 'lamp', `${id} ${colorName}指示灯 X2 端。接控制零线 QF2:T2（黑线）或另一相。`),
+    P(id, up[0], xs[0], y, 'top', `${up[0]} 端（${kind}）`, kind, `${label}：${verb}。`),
+    P(id, up[1], xs[1], y, 'top', `${up[1]} 端（${kind}）`, kind, `${label}：与 ${up[0]} 配对的${kind === 'NC' ? '常闭' : '常开'}触点（${up[0]}-${up[1]}）。`),
   ];
 }
 
 const motorPorts = [
-  P('M', 'U', 1552, 640, 'top', 'U 相绕组', 'motor', '电动机 U 相绕组出线。正转时接 KM1:T1（L1，黄）；反转时接 KM2:T3（换相后仍为 L1，黄）。'),
-  P('M', 'V', 1584, 640, 'top', 'V 相绕组', 'motor', '电动机 V 相绕组出线。正转接 KM1:T2，反转接 KM2:T2，均为 L2（绿）。'),
-  P('M', 'W', 1616, 640, 'top', 'W 相绕组', 'motor', '电动机 W 相绕组出线。正转接 KM1:T3（L3，红）；反转接 KM2:T1（换相后为 L3，红）。'),
-  P('M', 'PE', 1648, 640, 'top', 'PE 保护接地', 'pe', '电动机外壳保护接地端，只接电源排 PE（黄绿双色线），不参与绕组旋转判据。'),
+  P('M', 'U', 1616 + 64, 936, 'top', 'U 相绕组', 'motor', '电动机 U 相绕组出线，接热继电器 FR:T1（L1，黄线）。'),
+  P('M', 'V', 1616 + 96, 936, 'top', 'V 相绕组', 'motor', '电动机 V 相绕组出线，接热继电器 FR:T2（L2，绿线）。'),
+  P('M', 'W', 1616 + 128, 936, 'top', 'W 相绕组', 'motor', '电动机 W 相绕组出线，接热继电器 FR:T3（L3，红线）。'),
+  P('M', 'PE', 1616 + 160, 936, 'top', 'PE 保护接地', 'pe', '电动机外壳保护接地端，只接电源排 PWR:PE（黄绿双色线），不参与绕组旋转判据。'),
 ];
 
 const componentDefs = [
-  { id: 'PWR', type: 'power', name: '三相五线电源排', rect: { x: 32, y: 48, w: 224, h: 160 }, ports: powerPorts },
-  { id: 'QF1', type: 'breaker', name: '三相主回路断路器', rect: { x: 520, y: 56, w: 176, h: 160 }, ports: qf1Ports, poles: 3 },
-  { id: 'QF2', type: 'breaker', name: '控制回路断路器', rect: { x: 1064, y: 72, w: 136, h: 128 }, ports: qf2Ports, poles: 2 },
-  { id: 'KM1', type: 'contactor', name: '交流接触器 KM1', rect: { x: 48, y: 352, w: 208, h: 200 }, ports: contactorPorts('KM1', [64, 96, 128, 160, 192, 224], 352) },
-  { id: 'KM2', type: 'contactor', name: '交流接触器 KM2', rect: { x: 384, y: 352, w: 208, h: 200 }, ports: contactorPorts('KM2', [400, 432, 464, 496, 528, 560], 352) },
-  { id: 'FR', type: 'relay', name: '热继电器 FR', rect: { x: 736, y: 360, w: 184, h: 192 }, ports: frPorts },
-  { id: 'SB1', type: 'button', name: '停止按钮 SB1', rect: { x: 1056, y: 392, w: 72, h: 136 }, ports: buttonPorts('SB1', [1072, 1104], 392, 'NC', '红色停止按钮 SB1'), variant: 'stop', kind: 'NC' },
-  { id: 'SB2', type: 'button', name: '启动按钮 SB2', rect: { x: 1200, y: 392, w: 72, h: 136 }, ports: buttonPorts('SB2', [1216, 1248], 392, 'NO', '绿色启动按钮 SB2'), variant: 'start', kind: 'NO' },
-  { id: 'SB3', type: 'button', name: '反转按钮 SB3', rect: { x: 1344, y: 392, w: 72, h: 136 }, ports: buttonPorts('SB3', [1360, 1392], 392, 'NO', '黄色反转按钮 SB3'), variant: 'reverse', kind: 'NO' },
-  { id: 'HL1', type: 'lamp', name: '绿色运行指示灯 HL1', rect: { x: 328, y: 728, w: 80, h: 128 }, ports: lampPorts('HL1', 368, '绿色'), color: 'green' },
-  { id: 'HL2', type: 'lamp', name: '红色反转指示灯 HL2', rect: { x: 928, y: 728, w: 80, h: 128 }, ports: lampPorts('HL2', 968, '红色'), color: 'red' },
-  { id: 'M', type: 'motor', name: '三相异步电动机 M', rect: { x: 1488, y: 640, w: 224, h: 288 }, ports: motorPorts },
+  { id: 'PWR', type: 'power', name: '三相五线电源排', rect: { x: 32, y: 64, w: 224, h: 160 }, ports: powerPorts },
+  { id: 'QF1', type: 'breaker', name: '三相主回路断路器', rect: { x: 344, y: 88, w: 192, h: 160 }, ports: qf1Ports, poles: 3 },
+  { id: 'FU1', type: 'fuse', name: '主回路三相熔断器 FU1', rect: { x: 296, y: 336, w: 160, h: 144 }, ports: fu1Ports, poles: 3 },
+  { id: 'FU2', type: 'fuse', name: '控制回路熔断器 FU2', rect: { x: 664, y: 336, w: 128, h: 144 }, ports: fu2Ports, poles: 2 },
+  { id: 'KM1', type: 'contactor', name: '交流接触器 KM1', rect: { x: 320, y: 576, w: 232, h: 200 }, ports: contactorPorts('KM1', [336, 376, 416, 456, 496, 536], 576) },
+  { id: 'TA1', type: 'ct', name: '电流互感器 TA1（L1 相）', rect: { x: 600, y: 576, w: 152, h: 128 }, ports: ctPorts('TA1', 600, 576), phase: 'L1' },
+  { id: 'TA2', type: 'ct', name: '电流互感器 TA2（L2 相）', rect: { x: 1000, y: 576, w: 152, h: 128 }, ports: ctPorts('TA2', 1000, 576), phase: 'L2' },
+  { id: 'TA3', type: 'ct', name: '电流互感器 TA3（L3 相）', rect: { x: 1400, y: 576, w: 152, h: 128 }, ports: ctPorts('TA3', 1400, 576), phase: 'L3' },
+  { id: 'A1', type: 'meter', name: '电流表 A1（L1 相）', rect: { x: 816, y: 576, w: 88, h: 128 }, ports: meterPorts('A1', 816, 576), phase: 'L1' },
+  { id: 'A2', type: 'meter', name: '电流表 A2（L2 相）', rect: { x: 1216, y: 576, w: 88, h: 128 }, ports: meterPorts('A2', 1216, 576), phase: 'L2' },
+  { id: 'A3', type: 'meter', name: '电流表 A3（L3 相）', rect: { x: 1616, y: 576, w: 88, h: 128 }, ports: meterPorts('A3', 1616, 576), phase: 'L3' },
+  { id: 'FR', type: 'relay', name: '热继电器 FR', rect: { x: frX, y: frY, w: 184, h: 192 }, ports: frPorts },
+  { id: 'SB2', type: 'button', name: '停止按钮 SB2', rect: { x: 856, y: 352, w: 72, h: 136 }, ports: buttonPorts('SB2', [872, 904], 352, 'NC', '红色停止按钮 SB2'), variant: 'stop', kind: 'NC' },
+  { id: 'SB1', type: 'button', name: '启动按钮 SB1', rect: { x: 984, y: 352, w: 72, h: 136 }, ports: buttonPorts('SB1', [1000, 1032], 352, 'NO', '绿色启动按钮 SB1'), variant: 'start', kind: 'NO' },
+  { id: 'M', type: 'motor', name: '三相异步电动机 M', rect: { x: 1616, y: 936, w: 224, h: 288 }, ports: motorPorts },
 ];
 
 export const COMPONENTS = componentDefs;
@@ -133,7 +161,7 @@ export const TERMINAL_LIST = componentDefs.flatMap(c => c.ports);
 export const TERMINALS = Object.fromEntries(TERMINAL_LIST.map(p => [p.id, p]));
 export const OBSTACLES = componentDefs.map(c => ({ id: c.id, ...c.rect }));
 
-export const MOTOR_CENTER = { x: 1600, y: 804, r: 94 };
+export const MOTOR_CENTER = { x: 1616 + 112, y: 936 + 164, r: 94 };
 
 export const WIRE_COLOR_BY_KEY = Object.fromEntries(WIRE_COLORS.map(c => [c.key, c]));
 
@@ -145,7 +173,10 @@ export function terminalLabel(id) {
   return t ? `${t.comp}:${t.port}（${t.name}）` : id;
 }
 export function kindLabel(kind) {
-  return ({ NO: '常开触点 NO', NC: '常闭触点 NC', coil: '线圈', main: '主回路', source: '电源母排', in: '进线端', out: '出线端', motor: '电动机绕组', pe: '保护接地', lamp: '指示灯' })[kind] || kind;
+  return ({
+    NO: '常开触点 NO', NC: '常闭触点 NC', coil: '线圈', main: '主回路', source: '电源母排', in: '进线端', out: '出线端',
+    motor: '电动机绕组', pe: '保护接地', lamp: '指示灯', ct: '电流互感器二次侧', meter: '电流表',
+  })[kind] || kind;
 }
 
 /* ------------------------------------------------------------------ */
@@ -188,6 +219,15 @@ export function renderDefs() {
   <linearGradient id="relayFace" x1="0" y1="0" x2="0" y2="1">
     <stop offset="0" stop-color="#fbfcfd"/><stop offset="1" stop-color="#e5eaef"/>
   </linearGradient>
+  <linearGradient id="ceramic" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#d8cdb6"/><stop offset="0.22" stop-color="#fbf7ee"/><stop offset="0.6" stop-color="#f1eadb"/><stop offset="1" stop-color="#c9bda4"/>
+  </linearGradient>
+  <linearGradient id="coreIron" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#d3dce5"/><stop offset="0.45" stop-color="#93a2b2"/><stop offset="1" stop-color="#5d6c7c"/>
+  </linearGradient>
+  <radialGradient id="meterDial" cx="0.5" cy="0.28" r="0.85">
+    <stop offset="0" stop-color="#ffffff"/><stop offset="0.72" stop-color="#eef2f5"/><stop offset="1" stop-color="#cfd7de"/>
+  </radialGradient>
   <radialGradient id="screwMetal" cx="0.35" cy="0.3" r="0.8">
     <stop offset="0" stop-color="#ffffff"/><stop offset="0.35" stop-color="#d7dde2"/><stop offset="0.75" stop-color="#9da7b0"/><stop offset="1" stop-color="#6f7a85"/>
   </radialGradient>
@@ -248,7 +288,7 @@ export function renderBoardBase() {
     <rect x="0" y="0" width="${BOARD.width}" height="${BOARD.height}" fill="url(#grid80)"/>
     <rect x="8" y="8" width="${BOARD.width - 16}" height="${BOARD.height - 16}" rx="8" fill="none" stroke="#c7d0d9" stroke-width="1.2"/>
     <rect x="0" y="0" width="${BOARD.width}" height="28" fill="#e7ebef" opacity="0.65"/>
-    <text x="24" y="19" font-size="10.5" fill="#727f8c" font-weight="600" letter-spacing="1.2">低压电工实操接线训练台 · 固定元件 / 8px 栅格 / 正交布线</text>
+    <text x="24" y="19" font-size="10.5" fill="#727f8c" font-weight="600" letter-spacing="1.2">K31-04 · 带熔断器（断路器）、仪表、电流互感器的三相异步电动机电路 · 固定元件 / 8px 栅格 / 正交布线</text>
     ${rails}
   `;
 }
@@ -293,10 +333,8 @@ function topScrew(x, y) { return screwDecor(x, y, 4.4, 15); }
 /* ------------------------------------------------------------------ */
 function renderPower(c) {
   const { x, y, w, h } = c.rect;
-  // 以壳体左上角为基准的相对坐标（旧版用绝对坐标，搬到新布局时会错位）
   const bars = c.ports.map(p => {
     const key = p.port;
-    const ly = p.y - y;
     const lefts = { L1: 14, L2: 14, L3: 14, N: 22, PE: 16 };
     return `<g>
       <rect x="${x + lefts[key]}" y="${p.y - 8}" width="46" height="16" rx="4" fill="#2d3742" stroke="#1e262e" stroke-width="0.8"/>
@@ -326,7 +364,7 @@ function renderBreaker(c) {
   const totalW = centers.length * modW + (centers.length - 1) * gap;
   const startX = x + (w - totalW) / 2;
   const cx = x + w / 2;
-  const handleY = y + (is3 ? 82 : 64);
+  const handleY = y + (is3 ? 80 : 64);
   const handleW = totalW - (is3 ? 22 : 14);
   const topLabels = is3 ? ['L1', 'L2', 'L3'] : ['L', 'N'];
   const botLabels = is3 ? ['T1', 'T2', 'T3'] : ['T1', 'T2'];
@@ -339,12 +377,13 @@ function renderBreaker(c) {
       <rect x="${mx + 7}" y="${y + h - 22}" width="${modW - 14}" height="15" rx="2.5" fill="#2f3943"/>
       ${topScrew(pcx, y + 14.5)}
       ${topScrew(pcx, y + h - 14.5)}
-      ${label(pcx, y + 34, topLabels[i], { size: 8.5, fill: '#4b5865', weight: 700 })}
+      ${label(pcx, y + 35, topLabels[i], { size: 8.5, fill: '#4b5865', weight: 700 })}
       ${label(pcx, y + h - 27, botLabels[i], { size: 8.5, fill: '#4b5865', weight: 700 })}
       <rect x="${mx + modW / 2 - 4}" y="${y + h * 0.5 - 2}" width="8" height="30" rx="3" fill="#c4ccd4" opacity="0.6"/>
     </g>`;
   }).join('');
-  const windowY = y + (is3 ? 37 : 34);
+  const windowY = y + (is3 ? 41 : 34);
+  // 铭牌位置：放在第 3 极模块下方与外壳之间（不与拨柄重叠）
   return `<g class="component breaker" data-comp="${c.id}" data-qf-state="on" filter="url(#dropShadow)">
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" fill="url(#breakerBody)" stroke="#1d252d" stroke-width="1.5"/>
     <rect x="${x + 3}" y="${y + 3}" width="${w - 6}" height="${h - 6}" rx="5" fill="none" stroke="#7f8b97" stroke-width="0.7" opacity="0.55"/>
@@ -363,8 +402,44 @@ function renderBreaker(c) {
       ${[0, 1, 2, 3, 4, 5, 6, 7].map(i => `<line x1="${cx - handleW / 2 + 12 + i * ((handleW - 24) / 7)}" y1="${handleY - 3.5}" x2="${cx - handleW / 2 + 12 + i * ((handleW - 24) / 7)}" y2="${handleY + 3.5}" stroke="#b9c4ce" stroke-width="1.4" opacity="0.65"/>`).join('')}
       <circle cx="${cx}" cy="${handleY}" r="4.2" fill="#e9eef2" stroke="#0e141a" stroke-width="0.8"/>
     </g>
-    ${label(cx, y + h - 31, is3 ? 'QF1 · 3P C16' : 'QF2 · 2P C6', { size: 8.2, fill: '#d6dee6', weight: 700, spacing: 0.5 })}
+    ${label(cx, y + h - 28, 'QF1 · 3P C16 · 断路器', { size: 7.8, fill: '#d6dee6', weight: 700, spacing: 0.4 })}
     <circle class="trip-ring" cx="${cx}" cy="${y + h / 2}" r="${Math.min(w, h) * 0.47}" fill="none" stroke="#ef3e36" stroke-width="4" opacity="0"/>
+    ${portsFor(c.id)}
+  </g>`;
+}
+
+function renderFuse(c) {
+  const { x, y, w, h } = c.rect;
+  const cx = x + w / 2;
+  const top = c.ports.filter(p => p.side === 'top');
+  const bot = c.ports.filter(p => p.side === 'bottom');
+  const poles = top.map((p, i) => {
+    const px = p.x;
+    const wy = y + 48;
+    return `<g class="fuse-pole" data-pole="${i + 1}">
+      <!-- 瓷管 -->
+      <rect x="${px - 17}" y="${y + 23}" width="34" height="${h - 46}" rx="7" fill="url(#ceramic)" stroke="#a89b82" stroke-width="1.1"/>
+      <rect x="${px - 13}" y="${y + 27}" width="6" height="${h - 54}" rx="3" fill="#ffffff" opacity="0.5"/>
+      <!-- 两端金属帽 -->
+      <rect x="${px - 18}" y="${y + 10}" width="36" height="15" rx="3.5" fill="url(#railMetal)" stroke="#77838f" stroke-width="1"/>
+      <rect x="${px - 18}" y="${y + h - 25}" width="36" height="15" rx="3.5" fill="url(#railMetal)" stroke="#77838f" stroke-width="1"/>
+      <circle cx="${px}" cy="${y + 17.5}" r="2.8" fill="url(#screwMetal)" stroke="#5f6a75" stroke-width="0.6"/>
+      <circle cx="${px}" cy="${y + h - 17.5}" r="2.8" fill="url(#screwMetal)" stroke="#5f6a75" stroke-width="0.6"/>
+      <!-- 熔断指示窗 -->
+      <rect x="${px - 10}" y="${wy}" width="20" height="44" rx="5" fill="#232c35" stroke="#0f151b" stroke-width="0.9"/>
+      <rect class="fuse-ind" x="${px - 6.5}" y="${wy + 4}" width="13" height="36" rx="3.5" fill="#3a4652"/>
+      <line x1="${px}" y1="${wy + 8}" x2="${px}" y2="${wy + 36}" stroke="#ffcf7a" stroke-width="1.6" stroke-linecap="round" opacity="0.9"/>
+      <circle cx="${px}" cy="${wy + 22}" r="2.6" fill="#ffb24d" opacity="0.95"/>
+      <!-- 编号 -->
+      ${label(px, y + 40, top[i].port, { size: 8.4, fill: '#3d4956', weight: 800 })}
+      ${label(px, y + h - 30, bot[i].port, { size: 8.4, fill: '#3d4956', weight: 800 })}
+    </g>`;
+  }).join('');
+  return `<g class="component fuse" data-comp="${c.id}" filter="url(#dropShadow)">
+    <rect x="${x}" y="${y + 4}" width="${w}" height="${h - 8}" rx="9" fill="#39434e" stroke="#1a222a" stroke-width="1.5"/>
+    <rect x="${x + 4}" y="${y + 8}" width="${w - 8}" height="${h - 16}" rx="6" fill="url(#moduleFace)" stroke="#98a4af" stroke-width="0.9"/>
+    ${poles}
+    <text x="${x + 11}" y="${y + h / 2}" font-size="7.4" font-weight="800" fill="#5d6a77" letter-spacing="0.6" text-anchor="middle" transform="rotate(-90 ${x + 11} ${y + h / 2})">${c.id} · 熔断器</text>
     ${portsFor(c.id)}
   </g>`;
 }
@@ -377,24 +452,24 @@ function renderContactor(c) {
   const bot = c.ports.filter(p => p.side === 'bottom');
   const topLabels = ['L1', 'L2', 'L3', '13', '21', 'A1'];
   const botLabels = ['T1', 'T2', 'T3', '14', '22', 'A2'];
-  const topKind = ['', '', '', 'NO', 'NC', 'COIL'];
-  const botKind = ['', '', '', 'NO', 'NC', ''];
-  const makePill = (p, txt, sub, side) => {
-    const yy = side === 'top' ? p.y + 17 : p.y - 16;
+  const topKind = ['main', 'main', 'main', 'NO', 'NC', 'COIL'];
+  const botKind = ['main', 'main', 'main', 'NO', 'NC', 'COIL'];
+  const kindFill = { main: '#34404c', NO: '#1f6b46', NC: '#8a5a12', COIL: '#1d4f8a' };
+  const makePill = (p, txt, kind, side) => {
+    const yy = side === 'top' ? p.y + 16 : p.y - 16;
     return `<g>
-      <rect x="${p.x - 13}" y="${yy - 7.5}" width="26" height="11" rx="2.5" fill="#34404c" opacity="0.92"/>
-      ${label(p.x, yy + 0.6, txt, { size: 7.4, fill: '#ffffff', weight: 700 })}
-      ${sub ? label(p.x, side === 'top' ? yy + 19 : yy + 12, sub, { size: 6.2, fill: '#67737f', weight: 700, spacing: 0.3 }) : ''}
+      <rect x="${p.x - 14}" y="${yy - 7.5}" width="28" height="11.5" rx="2.6" fill="${kindFill[kind]}" stroke="#0f161d" stroke-width="0.6"/>
+      ${label(p.x, yy + 0.8, txt, { size: 7.6, fill: '#ffffff', weight: 800 })}
     </g>`;
   };
   const coilPills = `
-    <rect x="${x + 12}" y="${y + 123}" width="52" height="44" rx="5" fill="#28333e" stroke="#11181f" stroke-width="1"/>
-    ${label(x + 38, y + 137, 'COIL', { size: 7, fill: '#aebbc7', weight: 700, spacing: 0.8 })}
-    ${label(x + 38, y + 153, 'A1 ⏚ A2', { size: 7.6, fill: '#f4f7fa', weight: 700 })}
-    <path d="M ${x + 27} ${y + 160} q 4 -6 8 0 q 4 6 8 0" fill="none" stroke="#e1a545" stroke-width="1.3"/>
+    <rect x="${x + 16}" y="${y + 130}" width="58" height="44" rx="5" fill="#28333e" stroke="#11181f" stroke-width="1"/>
+    ${label(x + 45, y + 144, 'COIL', { size: 7, fill: '#aebbc7', weight: 700, spacing: 0.8 })}
+    ${label(x + 45, y + 158, 'A1 ⏚ A2', { size: 7.4, fill: '#f4f7fa', weight: 700 })}
+    <path d="M ${x + 34} ${y + 167} q 4 -6 8 0 q 4 6 8 0" fill="none" stroke="#e1a545" stroke-width="1.3"/>
   `;
   const mainWindows = [0, 1, 2].map(i => {
-    const wx = x + 78 + i * 24, wy = y + 123;
+    const wx = x + w - 42 - (2 - i) * 26, wy = y + 132;
     return `<g>
       <rect x="${wx - 9}" y="${wy}" width="18" height="30" rx="3.5" fill="#222b34" stroke="#0f151b" stroke-width="0.9"/>
       <rect class="contact-glow" x="${wx - 6}" y="${wy + 5}" width="12" height="20" rx="2.5" fill="#ff9b45" opacity="0.12"/>
@@ -402,34 +477,105 @@ function renderContactor(c) {
       <circle cx="${wx}" cy="${wy + 15}" r="1.7" fill="#6a7682"/>
     </g>`;
   }).join('');
-  const brand = id === 'KM1' ? '正转接触器' : '反转接触器';
   return `<g class="component contactor" data-comp="${id}" data-km="${id}" data-energized="false" filter="url(#dropShadow)">
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="url(#contactorOuter)" stroke="#77838f" stroke-width="1.5"/>
     <rect x="${x + 4}" y="${y + 4}" width="${w - 8}" height="${h - 8}" rx="9" fill="url(#contactorFace)" stroke="#b1bbc5" stroke-width="0.9"/>
-    <rect x="${x + 15}" y="${y + 25}" width="${w - 30}" height="31" rx="5" fill="#34414d" stroke="#18212a" stroke-width="1"/>
-    ${label(cx, y + 39, `${id} · 交流接触器`, { size: 11.5, fill: '#ffffff', weight: 800, spacing: 0.7 })}
-    ${label(cx, y + 51, `CJX2-1210 · 220V~ · ${brand}`, { size: 6.8, fill: '#b9c5d0', weight: 600 })}
+    <rect x="${x + 15}" y="${y + 31}" width="${w - 30}" height="31" rx="5" fill="#34414d" stroke="#18212a" stroke-width="1"/>
+    ${label(cx, y + 45, `${id} · 交流接触器`, { size: 11.5, fill: '#ffffff', weight: 800, spacing: 0.7 })}
+    ${label(cx, y + 57, 'CJX2-1210 · 线圈 380V~ · 3NO+1NO', { size: 6.8, fill: '#b9c5d0', weight: 600 })}
     ${top.map((p, i) => makePill(p, topLabels[i], topKind[i], 'top')).join('')}
     ${bot.map((p, i) => makePill(p, botLabels[i], botKind[i], 'bottom')).join('')}
     <!-- 吸合指示窗与舌头 -->
-    <rect x="${cx - 42}" y="${y + 64}" width="84" height="50" rx="6" fill="#1c252e" stroke="#0b1015" stroke-width="1.2"/>
-    <rect x="${cx - 38}" y="${y + 68}" width="76" height="42" rx="4" fill="#10171d"/>
+    <rect x="${cx - 44}" y="${y + 68}" width="88" height="48" rx="6" fill="#1c252e" stroke="#0b1015" stroke-width="1.2"/>
+    <rect x="${cx - 40}" y="${y + 72}" width="80" height="40" rx="4" fill="#10171d"/>
     <g clip-path="url(#tongueClip${id})">
       <g class="km-tongue" data-tongue="${id}">
-        <rect x="${cx - 15}" y="${y + 67}" width="30" height="43" rx="5" fill="url(#tongueGrad)" stroke="#8d6e35" stroke-width="1"/>
-        <rect class="tongue-face" x="${cx - 11}" y="${y + 72}" width="22" height="20" rx="3" fill="#ffb066" opacity="0.18" stroke="#ffb066" stroke-width="1"/>
-        <line x1="${cx - 8}" y1="${y + 83}" x2="${cx + 8}" y2="${y + 83}" stroke="#fff7e8" stroke-width="1.2" opacity="0.55"/>
-        <line x1="${cx - 8}" y1="${y + 91}" x2="${cx + 8}" y2="${y + 91}" stroke="#fff7e8" stroke-width="1.2" opacity="0.4"/>
+        <rect x="${cx - 15}" y="${y + 70}" width="30" height="43" rx="5" fill="url(#tongueGrad)" stroke="#8d6e35" stroke-width="1"/>
+        <rect class="tongue-face" x="${cx - 11}" y="${y + 75}" width="22" height="20" rx="3" fill="#ffb066" opacity="0.18" stroke="#ffb066" stroke-width="1"/>
+        <line x1="${cx - 8}" y1="${y + 86}" x2="${cx + 8}" y2="${y + 86}" stroke="#fff7e8" stroke-width="1.2" opacity="0.55"/>
+        <line x1="${cx - 8}" y1="${y + 94}" x2="${cx + 8}" y2="${y + 94}" stroke="#fff7e8" stroke-width="1.2" opacity="0.4"/>
       </g>
     </g>
-    <clipPath id="tongueClip${id}"><rect x="${cx - 38}" y="${y + 68}" width="76" height="42" rx="4"/></clipPath>
-    <path d="M ${cx - 30} ${y + 72} h 10 M ${cx + 20} ${y + 72} h 10" stroke="#ff8b45" stroke-width="1.6" opacity="0.35"/>
-    ${label(cx, y + 126, '吸合指示', { size: 6.8, fill: '#f0b675', weight: 700, spacing: 0.8 })}
+    <clipPath id="tongueClip${id}"><rect x="${cx - 40}" y="${y + 72}" width="80" height="40" rx="4"/></clipPath>
+    <path d="M ${cx - 32} ${y + 76} h 10 M ${cx + 22} ${y + 76} h 10" stroke="#ff8b45" stroke-width="1.6" opacity="0.35"/>
+    ${label(cx, y + 127, '吸合指示', { size: 6.8, fill: '#b07835', weight: 700, spacing: 0.8 })}
     ${coilPills}
     ${mainWindows}
-    <rect x="${x + 14}" y="${y + 173}" width="${w - 28}" height="2" rx="1" fill="#bcc6cf"/>
-    <rect x="${x + 14}" y="${y + 173}" width="${w - 28}" height="2" rx="1" fill="#ffffff" opacity="0.5"/>
+    ${label(x + 86, y + 152, '主触点', { size: 6.4, fill: '#7b8793', weight: 700, spacing: 0.4 })}
+    <rect x="${x + 14}" y="${y + 180}" width="${w - 28}" height="2" rx="1" fill="#bcc6cf"/>
+    <rect x="${x + 14}" y="${y + 180}" width="${w - 28}" height="2" rx="1" fill="#ffffff" opacity="0.5"/>
     ${portsFor(id)}
+  </g>`;
+}
+
+function renderCT(c) {
+  const { x, y, w, h } = c.rect;
+  const p1 = c.ports.find(p => p.port === 'P1');
+  const px = p1.x, py = y + 64;
+  const idx = c.id.slice(2);
+  // 二次侧引线：从铁芯右侧绕组到右边缘 S1 / S2 端子
+  const s1 = c.ports.find(p => p.port === 'S1'), s2 = c.ports.find(p => p.port === 'S2');
+  return `<g class="component ct" data-comp="${c.id}" filter="url(#dropShadow)">
+    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="#3b4652" stroke="#1a222a" stroke-width="1.4"/>
+    <rect x="${x + 4}" y="${y + 4}" width="${w - 8}" height="${h - 8}" rx="6" fill="url(#moduleFace)" stroke="#98a4af" stroke-width="0.9"/>
+    <!-- 穿芯一次导体（与 P1/P2 直通） -->
+    <rect x="${px - 5}" y="${y + 4}" width="10" height="${h - 8}" rx="3" fill="url(#copper)" stroke="#7a3f18" stroke-width="0.9"/>
+    <rect x="${px - 2}" y="${y + 8}" width="1.8" height="${h - 16}" fill="#ffe6cf" opacity="0.55"/>
+    <!-- 环形铁芯 -->
+    <path d="M ${px} ${py - 34} a 34 34 0 1 0 0.01 0 Z M ${px} ${py - 17} a 17 17 0 1 1 -0.01 0 Z" fill="url(#coreIron)" fill-rule="evenodd" stroke="#39434e" stroke-width="1.2"/>
+    <circle cx="${px}" cy="${py}" r="25.5" fill="none" stroke="#6d7b89" stroke-width="5" stroke-dasharray="2.4 2.6" opacity="0.55"/>
+    <!-- 二次绕组示意（铁芯右半边） -->
+    <path d="M ${px + 12} ${py - 28} A 31 31 0 0 1 ${px + 12} ${py + 28}" fill="none" stroke="#c9853d" stroke-width="3.4" stroke-linecap="round" stroke-dasharray="2 4.4" opacity="0.9"/>
+    <!-- 二次侧端子到铁芯的引线 -->
+    <path d="M ${px + 17} ${py - 14} C ${px + 52} ${py - 20}, ${x + w - 40} ${s1.y - 6}, ${x + w - 14} ${s1.y}" fill="none" stroke="#222a32" stroke-width="1.8" stroke-linecap="round" opacity="0.8"/>
+    <path d="M ${px + 17} ${py + 14} C ${px + 52} ${py + 20}, ${x + w - 40} ${s2.y + 6}, ${x + w - 14} ${s2.y}" fill="none" stroke="#222a32" stroke-width="1.8" stroke-linecap="round" opacity="0.8"/>
+    <!-- 铭牌 -->
+    <rect x="${x + 88}" y="${y + 10}" width="52" height="16" rx="3.5" fill="#33404c"/>
+    ${label(x + 114, y + 22, `${c.id} · ${idx}相`, { size: 7.8, fill: '#ffffff', weight: 800, spacing: 0.2 })}
+    ${label(x + 114, y + 38, '电流互感器', { size: 6.8, fill: '#4d5a67', weight: 700 })}
+    ${label(x + 114, y + 48, '400/5A · 0.5级', { size: 6.2, fill: '#68747f', weight: 600 })}
+    ${label(px, y + 18, 'P1', { size: 7.6, fill: '#3d4956', weight: 800 })}
+    ${label(px, y + h - 10, 'P2', { size: 7.6, fill: '#3d4956', weight: 800 })}
+    ${label(x + 22, y + h - 10, '一次侧', { size: 6.8, fill: '#8a5a12', weight: 800 })}
+    ${label(x + w - 22, y + s1.y - 16, 'S1', { size: 7.2, fill: '#3d4956', weight: 800 })}
+    ${label(x + w - 22, y + s2.y - 16, 'S2', { size: 7.2, fill: '#3d4956', weight: 800 })}
+    ${label(x + w - 26, y + 16, '二次侧', { size: 6.4, fill: '#1d5a8a', weight: 800 })}
+    ${portsFor(c.id)}
+  </g>`;
+}
+
+function renderMeter(c) {
+  const { x, y, w, h } = c.rect;
+  const cx = x + w / 2;
+  const p1 = c.ports.find(p => p.port === '1');
+  const cy = y + 46, r = 34;
+  // 圆弧刻度
+  let ticks = '';
+  for (let i = 0; i <= 10; i++) {
+    const ang = (-200 + i * 22) * Math.PI / 180;
+    const r1 = r - 7, r2 = r - (i % 5 === 0 ? 1.5 : 3.5);
+    ticks += `<line x1="${(cx + Math.cos(ang) * r1).toFixed(1)}" y1="${(cy + Math.sin(ang) * r1).toFixed(1)}" x2="${(cx + Math.cos(ang) * r2).toFixed(1)}" y2="${(cy + Math.sin(ang) * r2).toFixed(1)}" stroke="#46525e" stroke-width="${i % 5 === 0 ? 1.3 : 0.8}"/>`;
+  }
+  return `<g class="component ammeter" data-comp="${c.id}" data-meter="${c.id}" data-live="false" filter="url(#dropShadow)">
+    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="#2f3943" stroke="#161d24" stroke-width="1.5"/>
+    <rect x="${x + 4}" y="${y + 4}" width="${w - 8}" height="${h - 8}" rx="6" fill="url(#moduleFace)" stroke="#98a4af" stroke-width="0.9"/>
+    <!-- 表盘 -->
+    <circle cx="${cx}" cy="${cy}" r="${r + 4}" fill="#c9d1d9" stroke="#7f8b96" stroke-width="1"/>
+    <circle cx="${cx}" cy="${cy}" r="${r}" fill="url(#meterDial)" stroke="#55616d" stroke-width="1.2"/>
+    ${ticks}
+    <path d="M ${cx - 11} ${cy - 12} A 18 18 0 0 1 ${cx + 11} ${cy - 12}" fill="none" stroke="#d0352c" stroke-width="2"/>
+    <g class="meter-needle" data-needle="${c.id}" style="transform-origin: ${cx}px ${cy + 8}px; transform: rotate(-62deg)">
+      <line x1="${cx}" y1="${cy + 8}" x2="${cx}" y2="${cy - 26}" stroke="#1c242c" stroke-width="1.8" stroke-linecap="round"/>
+    </g>
+    <circle cx="${cx}" cy="${cy + 8}" r="4.2" fill="#39434e" stroke="#0d1217" stroke-width="0.8"/>
+    <text x="${cx}" y="${cy - 10}" text-anchor="middle" font-size="12" font-weight="800" fill="#1c2833" font-family="Georgia, 'Times New Roman', serif">A</text>
+    <!-- 读数窗 -->
+    <rect x="${x + 10}" y="${y + 90}" width="${w - 20}" height="22" rx="4" fill="#10171d" stroke="#0b1015" stroke-width="1"/>
+    <text class="ammeter-readout" data-reading="${c.id}" x="${cx}" y="${y + 105.5}" text-anchor="middle" font-size="11.5" font-weight="800" fill="#8fe3b0" font-family="'Consolas', 'Courier New', monospace">0.00 A</text>
+    ${label(cx, y + 20, c.id, { size: 8.6, fill: '#33404c', weight: 800 })}
+    <circle cx="${x + 14}" cy="${y + 14}" r="3.2" fill="#c7d0d8" stroke="#6d7883" stroke-width="0.7"/>
+    <circle cx="${x + w - 14}" cy="${y + 14}" r="3.2" fill="#c7d0d8" stroke="#6d7883" stroke-width="0.7"/>
+    ${portsFor(c.id)}
   </g>`;
 }
 
@@ -438,11 +584,8 @@ function renderRelay(c) {
   const cx = x + w / 2;
   const top = c.ports.filter(p => p.side === 'top');
   const bot = c.ports.filter(p => p.side === 'bottom');
-  const topLabels = top.map(p => [p.port, p.x]);
-  const botLabels = bot.map(p => [p.port, p.x]);
   const portX = (port) => c.ports.find(p => p.port === port)?.x ?? cx;
   const dialCx = x + 56, dialCy = y + 88, dialR = 22;
-  // 刻度
   let ticks = '';
   for (let i = 0; i < 9; i++) {
     const ang = (-210 + i * 30) * Math.PI / 180;
@@ -455,10 +598,9 @@ function renderRelay(c) {
     <rect x="${x + 18}" y="${y + 26}" width="${w - 36}" height="26" rx="4" fill="#33404c"/>
     ${label(cx, y + 38, 'FR · 热继电器', { size: 10.5, fill: '#ffffff', weight: 800, spacing: 0.6 })}
     ${label(cx, y + 48, 'JR36-20 · 0.63–5A · 三极', { size: 6.5, fill: '#bcc8d3', weight: 600 })}
-    ${topLabels.map(([t, px]) => label(px, y + 18, t, { size: 7.8, fill: '#3d4956', weight: 800 })).join('')}
-    ${botLabels.map(([t, px]) => label(px, y + h - 17, t, { size: 7.8, fill: '#3d4956', weight: 800 })).join('')}
-    ${label((portX('95') + portX('96')) / 2, y + 70, '95-96 NC', { size: 6.2, fill: '#556270', weight: 700 })}
-    ${label((portX('97') + portX('98')) / 2, y + 70, '97-98 NO', { size: 6.2, fill: '#556270', weight: 700 })}
+    ${top.map((p, i) => label(p.x, y + 18, p.port, { size: 7.8, fill: '#3d4956', weight: 800 })).join('')}
+    ${bot.map((p, i) => label(p.x, y + h - 17, p.port, { size: 7.8, fill: '#3d4956', weight: 800 })).join('')}
+    ${label((portX('95') + portX('96')) / 2, y + 68, '95进 96出', { size: 6.2, fill: '#8a5a12', weight: 800 })}
     <!-- 整定旋钮 -->
     <circle cx="${dialCx}" cy="${dialCy}" r="${dialR + 12}" fill="#dfe5eb" stroke="#b6c0ca" stroke-width="0.8"/>
     ${ticks}
@@ -472,92 +614,65 @@ function renderRelay(c) {
     ${label(dialCx, dialCy + 37, '整定电流', { size: 7, fill: '#4f5c69', weight: 700 })}
     ${label(dialCx, dialCy + 48, 'Ie = 2.5 A', { size: 8.2, fill: '#1e2b37', weight: 800 })}
     <!-- 脱扣指示 -->
-    <rect x="${x + 118}" y="${y + 59}" width="52" height="12" rx="3" fill="#2a343e"/>
-    <circle class="trip-led" cx="${x + 127}" cy="${y + 65}" r="3.2" fill="#5b2a27"/>
-    ${label(x + 149, y + 68.2, 'TRIP', { size: 7, fill: '#f0c3bf', weight: 800, spacing: 0.6 })}
+    <rect x="${x + 104}" y="${y + 84}" width="68" height="12" rx="3" fill="#2a343e"/>
+    <circle class="trip-led" cx="${x + 113}" cy="${y + 90}" r="3.2" fill="#5b2a27"/>
+    ${label(x + 140, y + 93.2, 'TRIP', { size: 7, fill: '#f0c3bf', weight: 800, spacing: 0.6 })}
     <!-- STOP 测试键 -->
     <g class="fr-stop" data-fr-action="stop">
-      <circle cx="${x + 130}" cy="${y + 94}" r="18" fill="#d1d8df" stroke="#a9b3bc" stroke-width="0.8"/>
-      <circle class="fr-stop-btn" cx="${x + 130}" cy="${y + 94}" r="12.5" fill="url(#btnRed)" stroke="#7e1b17" stroke-width="1.1"/>
-      <circle cx="${x + 126}" cy="${y + 90}" r="3.2" fill="#ffffff" opacity="0.4"/>
-      ${label(x + 130, y + 120, 'STOP', { size: 7.6, fill: '#a51e18', weight: 800, spacing: 0.5 })}
+      <circle cx="${x + 126}" cy="${y + 116}" r="18" fill="#d1d8df" stroke="#a9b3bc" stroke-width="0.8"/>
+      <circle class="fr-stop-btn" cx="${x + 126}" cy="${y + 116}" r="12.5" fill="url(#btnRed)" stroke="#7e1b17" stroke-width="1.1"/>
+      <circle cx="${x + 122}" cy="${y + 112}" r="3.2" fill="#ffffff" opacity="0.4"/>
+      ${label(x + 126, y + 142, 'STOP', { size: 7.2, fill: '#a51e18', weight: 800, spacing: 0.5 })}
     </g>
     <!-- RESET 复位键 -->
     <g class="fr-reset" data-fr-action="reset">
-      <circle cx="${x + 166}" cy="${y + 96}" r="15" fill="#d1d8df" stroke="#a9b3bc" stroke-width="0.8"/>
-      <circle class="fr-reset-btn" cx="${x + 166}" cy="${y + 96}" r="10" fill="url(#btnBlue)" stroke="#134a7c" stroke-width="1.1"/>
-      <circle cx="${x + 163}" cy="${y + 92.5}" r="2.6" fill="#ffffff" opacity="0.45"/>
-      ${label(x + 166, y + 121, 'RESET', { size: 7.2, fill: '#175a94', weight: 800, spacing: 0.3 })}
+      <circle cx="${x + 164}" cy="${y + 116}" r="15" fill="#d1d8df" stroke="#a9b3bc" stroke-width="0.8"/>
+      <circle class="fr-reset-btn" cx="${x + 164}" cy="${y + 116}" r="10" fill="url(#btnBlue)" stroke="#134a7c" stroke-width="1.1"/>
+      <circle cx="${x + 161}" cy="${y + 112.5}" r="2.6" fill="#ffffff" opacity="0.45"/>
+      ${label(x + 164, y + 142, 'RESET', { size: 6.8, fill: '#175a94', weight: 800, spacing: 0.2 })}
     </g>
-    <!-- 复位/测试键基座 -->
-    <rect x="${x + 14}" y="${y + h - 36}" width="${w - 28}" height="2" rx="1" fill="#c2ccd5"/>
+    <rect x="${x + 14}" y="${y + h - 30}" width="${w - 28}" height="2" rx="1" fill="#c2ccd5"/>
     ${portsFor('FR')}
   </g>`;
 }
 
 function renderButton(c) {
   const { x, y, w, h } = c.rect;
-  const cx = x + w / 2, capCy = y + 68;
+  const cx = x + w / 2, capCy = y + 70;
   const top = c.ports.filter(p => p.side === 'top');
-  const bot = c.ports.filter(p => p.side === 'bottom');
   const grad = c.variant === 'stop' ? 'btnRed' : c.variant === 'start' ? 'btnGreen' : 'btnYellow';
   const capStroke = c.variant === 'stop' ? '#771a16' : c.variant === 'start' ? '#0e5a2b' : '#7a560b';
   const title = c.id;
   const sub = c.variant === 'stop' ? '停止 STOP' : c.variant === 'start' ? '启动 START' : '反转 REV';
   const kindText = c.kind === 'NC' ? '常闭 NC' : '常开 NO';
+  const tip = c.kind === 'NC' ? '无铁片为常闭' : '有铁片为常开';
   return `<g class="component pushbutton" data-comp="${c.id}" data-button="${c.id}" data-pressed="false" filter="url(#dropShadow)">
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="#49545f" stroke="#1e262e" stroke-width="1.5"/>
     <rect x="${x + 4}" y="${y + 4}" width="${w - 8}" height="${h - 8}" rx="7" fill="url(#moduleFace)" stroke="#94a0ac" stroke-width="0.9"/>
     <rect x="${x + 8}" y="${y + 8}" width="${w - 16}" height="15" rx="3" fill="#2f3a45"/>
     ${label(cx, y + 19, `${title} · ${kindText}`, { size: 7.4, fill: '#f5f8fa', weight: 700, spacing: 0.3 })}
-    ${top.map(p => label(p.x, y + 34, p.port, { size: 8, fill: '#3d4956', weight: 800 })).join('')}
-    ${bot.map(p => label(p.x, y + h - 15, p.port, { size: 8, fill: '#3d4956', weight: 800 })).join('')}
+    ${top.map(p => label(p.x, y + 35, p.port, { size: 8.4, fill: '#3d4956', weight: 800 })).join('')}
     <!-- 安装套环 -->
-    <circle cx="${cx}" cy="${capCy}" r="29" fill="#b9c3cc" stroke="#7f8b96" stroke-width="1"/>
-    <circle cx="${cx}" cy="${capCy}" r="25" fill="#eef1f4" stroke="#9ca8b3" stroke-width="0.8"/>
-    <circle cx="${cx}" cy="${capCy}" r="21" fill="#1a222a"/>
+    <circle cx="${cx}" cy="${capCy}" r="28" fill="#b9c3cc" stroke="#7f8b96" stroke-width="1"/>
+    <circle cx="${cx}" cy="${capCy}" r="24" fill="#eef1f4" stroke="#9ca8b3" stroke-width="0.8"/>
+    <circle cx="${cx}" cy="${capCy}" r="20.5" fill="#1a222a"/>
     <!-- 可按压按钮帽 -->
     <g class="button-cap" data-cap="${c.id}">
-      <ellipse cx="${cx}" cy="${capCy + 3}" rx="19" ry="19" fill="#000000" opacity="0.28"/>
-      <circle cx="${cx}" cy="${capCy}" r="19" fill="url(#${grad})" stroke="${capStroke}" stroke-width="1.3"/>
-      <circle cx="${cx}" cy="${capCy}" r="14.5" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.28"/>
+      <ellipse cx="${cx}" cy="${capCy + 3}" rx="18.5" ry="18.5" fill="#000000" opacity="0.28"/>
+      <circle cx="${cx}" cy="${capCy}" r="18.5" fill="url(#${grad})" stroke="${capStroke}" stroke-width="1.3"/>
+      <circle cx="${cx}" cy="${capCy}" r="14" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.28"/>
       <ellipse cx="${cx - 5.5}" cy="${capCy - 7}" rx="6.5" ry="3.8" fill="#ffffff" opacity="0.36" transform="rotate(-28 ${cx - 5.5} ${capCy - 7})"/>
     </g>
-    ${label(cx, y + 112, sub, { size: 8.6, fill: '#2d3945', weight: 800, spacing: 0.2 })}
+    <g class="ring-press" opacity="0">${label(cx, y + 114, sub, { size: 8.4, fill: '#1f7a3f', weight: 800, spacing: 0.2 })}</g>
+    ${label(cx, y + 114, sub, { size: 8.4, fill: '#2d3945', weight: 800, spacing: 0.2 })}
+    ${label(cx, y + 126, tip, { size: 6.8, fill: '#8a5a12', weight: 700 })}
     ${portsFor(c.id)}
-  </g>`;
-}
-
-function renderLamp(c) {
-  const { x, y, w, h } = c.rect;
-  const cx = x + w / 2, cy = y + 66;
-  const id = c.id;
-  const green = c.color === 'green';
-  const onFill = green ? 'url(#lampGreenOn)' : 'url(#lampRedOn)';
-  const offFill = green ? '#9dc7ad' : '#d2a09c';
-  const name = green ? '运行指示灯' : '反转指示灯';
-  return `<g class="component lamp" data-comp="${id}" data-lit="false" data-color="${c.color}" filter="url(#dropShadow)">
-    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="#3c4854" stroke="#1b222a" stroke-width="1.4"/>
-    <rect x="${x + 4}" y="${y + 4}" width="${w - 8}" height="${h - 8}" rx="7" fill="url(#moduleFace)" stroke="#98a4af" stroke-width="0.9"/>
-    <rect x="${x + 10}" y="${y + 8}" width="${w - 20}" height="15" rx="3" fill="#2e3944"/>
-    ${label(cx, y + 19, `${id} · 指示灯`, { size: 7.4, fill: '#ffffff', weight: 700 })}
-    ${label(cx, y + 34, 'X1', { size: 7.6, fill: '#46525e', weight: 800 })}
-    ${label(cx, y + h - 15, 'X2', { size: 7.6, fill: '#46525e', weight: 800 })}
-    <circle cx="${cx}" cy="${cy}" r="27" fill="#c3ccd4" stroke="#7f8b96" stroke-width="1"/>
-    <circle cx="${cx}" cy="${cy}" r="23" fill="#1c242c"/>
-    <circle class="lamp-glow" cx="${cx}" cy="${cy}" r="20" fill="${onFill}" opacity="0"/>
-    <circle class="lamp-lens" cx="${cx}" cy="${cy}" r="20" fill="${offFill}" stroke="#5c6772" stroke-width="1.2"/>
-    <circle class="lamp-gloss" cx="${cx - 6}" cy="${cy - 7}" r="6" fill="#ffffff" opacity="0.35"/>
-    ${Array.from({ length: 6 }, (_, i) => { const ang = i * Math.PI / 3; return `<line x1="${cx + Math.cos(ang) * 11}" y1="${cy + Math.sin(ang) * 11}" x2="${cx + Math.cos(ang) * 18}" y2="${cy + Math.sin(ang) * 18}" stroke="#ffffff" stroke-width="0.9" opacity="0.28"/>`; }).join('')}
-    ${label(cx, y + 109, name, { size: 8.2, fill: '#2f3b47', weight: 800 })}
-    ${portsFor(id)}
   </g>`;
 }
 
 function renderMotor(c) {
   const { x, y, w, h } = c.rect;
-  const { x: cx, y: cy, r } = MOTOR_CENTER;
-  // 散热筋（静态）
+  const cx = x + w / 2, cy = y + 164, r = 94;
   const fins = Array.from({ length: 17 }, (_, i) => {
     const ang = (-150 + i * (300 / 16)) * Math.PI / 180;
     const x1 = cx + Math.cos(ang) * (r - 14), y1 = cy + Math.sin(ang) * (r - 14);
@@ -574,10 +689,10 @@ function renderMotor(c) {
     <rect x="${cx - 106}" y="${cy + 106}" width="212" height="14" rx="4" fill="#263c52" stroke="#152535" stroke-width="1.3"/>
     <circle cx="${cx}" cy="${cy}" r="${r + 4}" fill="#172a3d" opacity="0.32" transform="translate(0,5)"/>
     <!-- 接线盒 -->
-    <rect x="${cx - 92}" y="${y}" width="160" height="56" rx="7" fill="#3d5872" stroke="#1a2c3f" stroke-width="1.4"/>
-    <rect x="${cx - 86}" y="${y + 8}" width="148" height="42" rx="5" fill="#557590" stroke="#273f56" stroke-width="0.9"/>
-    ${c.ports.map(p => label(p.x, y + 20, p.port, { size: 8.2, fill: '#f3f7fa', weight: 800 })).join('')}
-    ${label(cx - 12, y + 41, '接线盒 · 三相异步电动机', { size: 7.5, fill: '#dbe7f0', weight: 700 })}
+    <rect x="${cx - 100}" y="${y}" width="176" height="56" rx="7" fill="#3d5872" stroke="#1a2c3f" stroke-width="1.4"/>
+    <rect x="${cx - 94}" y="${y + 8}" width="164" height="42" rx="5" fill="#557590" stroke="#273f56" stroke-width="0.9"/>
+    ${c.ports.map(p => label(p.x, y + 21, p.port, { size: 8.4, fill: '#f3f7fa', weight: 800 })).join('')}
+    ${label(cx, y + 42, '接线盒 · U  V  W  PE', { size: 7.6, fill: '#dbe7f0', weight: 700 })}
     <!-- 机身 -->
     <circle cx="${cx}" cy="${cy}" r="${r}" fill="url(#motorBody)" stroke="#16293c" stroke-width="2.4"/>
     <circle cx="${cx}" cy="${cy}" r="${r - 10}" fill="none" stroke="#9ab4cb" stroke-width="1.2" opacity="0.45"/>
@@ -610,10 +725,12 @@ export function renderComponents() {
     switch (c.type) {
       case 'power': return renderPower(c);
       case 'breaker': return renderBreaker(c);
+      case 'fuse': return renderFuse(c);
       case 'contactor': return renderContactor(c);
+      case 'ct': return renderCT(c);
+      case 'meter': return renderMeter(c);
       case 'relay': return renderRelay(c);
       case 'button': return renderButton(c);
-      case 'lamp': return renderLamp(c);
       case 'motor': return renderMotor(c);
       default: return '';
     }

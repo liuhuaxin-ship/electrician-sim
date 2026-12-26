@@ -397,6 +397,14 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .lamp[data-lit="true"] .lamp-lens { filter: brightness(1.12) saturate(1.15); }
 .lamp[data-lit="true"] .lamp-gloss { opacity: .7; }
 
+/* 电流表：指针按读数偏转；读数亮起表示 TA 二次侧闭合且有电流；考场模式隐藏数字读数 */
+.ammeter .meter-needle { transition: transform .45s cubic-bezier(.22, .8, .26, 1); }
+.ammeter[data-live="true"] .ammeter-readout { fill: #7dffb2; filter: drop-shadow(0 0 3px rgba(80, 255, 160, .75)); }
+.ammeter[data-live="true"] .meter-needle line { stroke: #7a1f18; }
+#app[data-mode="exam"] .ammeter-readout { opacity: 0; }
+.fuse .fuse-ind { transition: filter .18s; }
+.fuse[data-fuse-state="blown"] .fuse-ind { fill: #5a2320; }
+
 .motor-rotor { transform-box: fill-box; }
 .motor[data-motor-state="forward"] .motor-rotor { animation: spinCW 1.3s linear infinite; }
 .motor[data-motor-state="reverse"] .motor-rotor { animation: spinCCW 1.3s linear infinite; }

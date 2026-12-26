@@ -71,8 +71,8 @@ export class Router {
    * @param {object} opts { width, height, step=8, stub=24, clearance=6, margin=8, obstacles=[{x,y,w,h}] }
    */
   constructor(opts = {}) {
-    this.width = opts.width ?? 1760;
-    this.height = opts.height ?? 1000;
+    this.width = opts.width ?? 2000;
+    this.height = opts.height ?? 1240;
     this.step = opts.step ?? GRID;
     this.stub = opts.stub ?? STUB;
     this.clearance = opts.clearance ?? CLEARANCE;

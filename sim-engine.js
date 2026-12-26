@@ -78,7 +78,8 @@ export function getPassiveLinks(devices, kmOverride = null) {
   const d = normalizeDevices(devices);
   const km = kmOverride || { KM1: d.KM1.energized, KM2: d.KM2.energized };
   const links = [];
-  const add = (a, b, label) => links.push({ a, b, kind: 'passive', label });
+  const has = (id) => !!TERMINALS[id];
+  const add = (a, b, label) => { if (has(a) && has(b)) links.push({ a, b, kind: 'passive', label }); };
 
   if (d.QF1.closed) {
     add('QF1:L1', 'QF1:T1', 'QF1 第1极合闸');
@@ -89,6 +90,15 @@ export function getPassiveLinks(devices, kmOverride = null) {
     add('QF2:L', 'QF2:T1', 'QF2 L极合闸');
     add('QF2:N', 'QF2:T2', 'QF2 N极合闸');
   }
+
+  // 熔断器：熔体完好时进线端与出线端直通（FU1 三相 1-2/3-4/5-6，FU2 两相 1-2/3-4）
+  for (const [id, pairs] of [['FU1', [['1', '2'], ['3', '4'], ['5', '6']]], ['FU2', [['1', '2'], ['3', '4']]]]) {
+    for (const [a, b] of pairs) add(`${id}:${a}`, `${id}:${b}`, `${id} 熔断器 ${a}-${b} 导通`);
+  }
+
+  // 电流互感器一次侧：P1-P2 为穿芯导体，与主回路串联直通
+  for (let i = 1; i <= 3; i++) add(`TA${i}:P1`, `TA${i}:P2`, `TA${i} 一次侧 P1-P2 导通`);
+
   // 热继电器：主回路三极始终导通（热元件），控制触点随脱扣状态切换
   add('FR:L1', 'FR:T1', 'FR 主回路 L1-T1');
   add('FR:L2', 'FR:T2', 'FR 主回路 L2-T2');
@@ -96,14 +106,23 @@ export function getPassiveLinks(devices, kmOverride = null) {
   if (!d.FR.tripped) add('FR:95', 'FR:96', 'FR 95-96 常闭闭合');
   else add('FR:97', 'FR:98', 'FR 97-98 脱扣后闭合');
 
-  // 按钮：SB1 常闭（未按下时闭合），SB2/SB3 常开（按下时闭合）
-  if (!d.SB1.pressed) add('SB1:1', 'SB1:2', 'SB1 停止按钮常闭闭合');
-  if (d.SB2.pressed) add('SB2:3', 'SB2:4', 'SB2 启动按钮按下闭合');
-  if (d.SB3.pressed) add('SB3:3', 'SB3:4', 'SB3 反转按钮按下闭合');
+  // 按钮触点：由端口存在性决定常开/常闭（K31-04：SB1 常开 3-4，SB2 常闭 1-2）
+  if (has('SB1:1') && has('SB1:2')) {
+    if (!d.SB1.pressed) add('SB1:1', 'SB1:2', 'SB1 停止按钮常闭闭合');
+  } else if (has('SB1:3') && has('SB1:4')) {
+    if (d.SB1.pressed) add('SB1:3', 'SB1:4', 'SB1 启动按钮按下闭合');
+  }
+  if (has('SB2:1') && has('SB2:2')) {
+    if (!d.SB2.pressed) add('SB2:1', 'SB2:2', 'SB2 停止按钮常闭闭合');
+  } else if (has('SB2:3') && has('SB2:4')) {
+    if (d.SB2.pressed) add('SB2:3', 'SB2:4', 'SB2 启动按钮按下闭合');
+  }
+  if (has('SB3:3') && has('SB3:4') && d.SB3.pressed) add('SB3:3', 'SB3:4', 'SB3 反转按钮按下闭合');
 
   // 接触器：吸合→主触点与 NO 闭合、NC 断开；释放→仅 NC 闭合。
   // 注意：未吸合时主触点、未按下时按钮触点“断开”，因此不加入导通边。
   for (const id of ['KM1', 'KM2']) {
+    if (!has(`${id}:L1`) || !has(`${id}:A1`)) continue;
     const on = !!km[id];
     if (on) {
       for (let i = 1; i <= 3; i++) add(`${id}:L${i}`, `${id}:T${i}`, `${id} 主触点闭合`);
@@ -275,6 +294,7 @@ export function simulate(devicesInput, wires, options = {}) {
   const kmFinal = { KM1: coils.KM1.active, KM2: coils.KM2.active };
   const lamps = evaluateLamps(graph);
   const motor = evaluateMotor(graph);
+  const meters = evaluateMeters(graph, motor, kmFinal);
   const liveInfo = evaluateLiveWires(validWires, graph);
   const nodePotentials = buildNodePotentials(graph);
 
@@ -288,7 +308,7 @@ export function simulate(devicesInput, wires, options = {}) {
     fr.suggestTrip = true;
   }
 
-  const messages = buildMessages({ devices, km: kmFinal, coils, lamps, motor, stable, oscillation, iterations, validWires, graph });
+  const messages = buildMessages({ devices, km: kmFinal, coils, lamps, meters, motor, stable, oscillation, iterations, validWires, graph });
 
   return {
     ok: true,
@@ -304,7 +324,7 @@ export function simulate(devicesInput, wires, options = {}) {
       FR: { tripped: devices.FR.tripped, setting: devices.FR.setting },
       SB1: { pressed: devices.SB1.pressed }, SB2: { pressed: devices.SB2.pressed }, SB3: { pressed: devices.SB3.pressed },
     },
-    coils, lights: lamps, motor, liveWireIds: liveInfo.liveWireIds, wireSources: liveInfo.wireSources,
+    coils, lights: lamps, meters, motor, liveWireIds: liveInfo.liveWireIds, wireSources: liveInfo.wireSources,
     nodePotentials, messages,
   };
 }
@@ -314,6 +334,10 @@ function stateKey(km) { return `${km.KM1 ? 1 : 0}${km.KM2 ? 1 : 0}`; }
 function evaluateCoils(graph) {
   const out = {};
   for (const id of ['KM1', 'KM2']) {
+    if (!TERMINALS[`${id}:A1`] || !TERMINALS[`${id}:A2`]) {
+      out[id] = { active: false, voltage: 0, type: null, aSources: [], bSources: [] };
+      continue;
+    }
     const setA = sourcesOf(graph, `${id}:A1`), setB = sourcesOf(graph, `${id}:A2`);
     const v = voltageBetween(setA, setB);
     const sameRoot = graph.dsu.find(`${id}:A1`) === graph.dsu.find(`${id}:A2`);
@@ -330,10 +354,35 @@ function evaluateCoils(graph) {
 function evaluateLamps(graph) {
   const out = {};
   for (const id of ['HL1', 'HL2']) {
+    if (!TERMINALS[`${id}:X1`] || !TERMINALS[`${id}:X2`]) {
+      out[id] = { lit: false, voltage: 0, type: null };
+      continue;
+    }
     const setA = sourcesOf(graph, `${id}:X1`), setB = sourcesOf(graph, `${id}:X2`);
     const v = voltageBetween(setA, setB);
     const sameRoot = graph.dsu.find(`${id}:X1`) === graph.dsu.find(`${id}:X2`);
     out[id] = { lit: !sameRoot && v.voltage > 0, voltage: sameRoot ? 0 : v.voltage, type: sameRoot ? null : v.type };
+  }
+  return out;
+}
+
+/**
+ * 电流表读数：TAk 一次侧所在相有电流（KM1 吸合且电机运行），
+ * 且二次侧 S1/S2 经电流表 Ak 的 1、2 端构成闭合回路时才有读数；开路或停机为 0。
+ * 电流表线圈是负载，不作为无源导通边参与短路检测。
+ */
+function evaluateMeters(graph, motor, km) {
+  const out = { A1: 0, A2: 0, A3: 0 };
+  const reading = motor && motor.running ? Math.round((motor.current || 0) * 100) / 100 : 0;
+  if (!reading || !km.KM1) return out;
+  for (let i = 1; i <= 3; i++) {
+    const ta = `TA${i}`, meter = `A${i}`, phase = `L${i}`;
+    if (!TERMINALS[`${ta}:P1`] || !TERMINALS[`${ta}:S1`] || !TERMINALS[`${meter}:1`] || !TERMINALS[`${meter}:2`]) continue;
+    const primaryLive = sourcesOf(graph, `${ta}:P1`).has(phase) && sourcesOf(graph, `${ta}:P2`).has(phase);
+    const rS1 = graph.dsu.find(`${ta}:S1`), rS2 = graph.dsu.find(`${ta}:S2`);
+    const r1 = graph.dsu.find(`${meter}:1`), r2 = graph.dsu.find(`${meter}:2`);
+    const closed = rS1 !== rS2 && ((rS1 === r1 && rS2 === r2) || (rS1 === r2 && rS2 === r1));
+    if (primaryLive && closed) out[meter] = reading;
   }
   return out;
 }
@@ -438,41 +487,66 @@ function buildShortResult(devices, info, iterations, maxIter, allShorts = []) {
     },
     coils: { KM1: { active: false, voltage: 0, type: null }, KM2: { active: false, voltage: 0, type: null } },
     lights: { HL1: { lit: false, voltage: 0 }, HL2: { lit: false, voltage: 0 } },
+    meters: { A1: 0, A2: 0, A3: 0 },
     motor: { running: false, direction: 'stopped', phaseLoss: false, missingPhases: [], phases: { U: null, V: null, W: null }, lineVoltages: { U: 0, V: 0, W: 0 }, windingVoltages: { U: 0, V: 0, W: 0 }, rpm: 0, current: 0 },
     liveWireIds: [], wireSources: {}, nodePotentials: {},
     messages: [message],
   };
 }
 
-function buildMessages({ devices, km, coils, lamps, motor, validWires, graph }) {
+function buildMessages({ devices, km, coils, lamps, meters, motor, validWires }) {
   const msgs = [];
-  if (!devices.QF1.closed && !devices.QF2.closed) msgs.push('QF1、QF2 均处于 OFF：主回路与控制回路未送电。');
-  else if (!devices.QF2.closed) msgs.push('QF2 处于 OFF：控制回路未送电，线圈与指示灯不会动作。');
-  else if (!devices.QF1.closed) msgs.push('QF1 处于 OFF：主回路未送电，电动机不会旋转。');
-  else msgs.push('QF1、QF2 已合闸：主回路与控制回路电源就绪。');
+  const has = (id) => !!TERMINALS[id];
+  const hasQf2 = has('QF2:L');
+
+  if (hasQf2) {
+    if (!devices.QF1.closed && !devices.QF2.closed) msgs.push('QF1、QF2 均处于 OFF：主回路与控制回路未送电。');
+    else if (!devices.QF2.closed) msgs.push('QF2 处于 OFF：控制回路未送电，线圈与指示灯不会动作。');
+    else if (!devices.QF1.closed) msgs.push('QF1 处于 OFF：主回路未送电，电动机不会旋转。');
+    else msgs.push('QF1、QF2 已合闸：主回路与控制回路电源就绪。');
+  } else if (!devices.QF1.closed) {
+    msgs.push('QF1 处于 OFF：主回路与控制回路均未送电，KM1、电流表 A1–A3 与电动机 M 不会动作。');
+  } else {
+    msgs.push('QF1 已合闸：主回路与控制回路电源就绪（控制回路经 FU2 取 L1、L2 两相 380V）。');
+  }
 
   if (devices.FR.tripped) msgs.push('FR 热继电器已脱扣：95-96 常闭断开，控制回路被切断；97-98 常开闭合。请排查后按 RESET 复位。');
 
   const wireCount = validWires.length;
   if (wireCount === 0) msgs.push('画布上还没有导线：请点击两个端子开始接线，或打开“参考接线”观摩。');
 
-  for (const id of ['KM1', 'KM2']) {
-    const c = coils[id], on = km[id];
+  if (has('KM1:A1') && has('KM1:A2')) {
+    const c = coils.KM1, on = km.KM1;
     if (on) {
-      msgs.push(`${id} 线圈 A1-A2 形成 ${c.voltage}V（${c.type}）有效回路 → 吸合：主触点闭合，13NO-14NO 闭合，21NC-22NC 断开。`);
+      msgs.push(`KM1 线圈 A1-A2 形成 ${c.voltage}V（${c.type}）有效回路 → 吸合：主触点闭合，13NO-14NO 闭合自锁，21NC-22NC 断开。`);
     } else if (c.aSources.length || c.bSources.length) {
-      const src = [...new Set([...c.aSources, ...c.bSources])].join('/') || '无';
-      msgs.push(`${id} 线圈尚未得电：A1 侧 [${c.aSources.join(',') || '无电源'}]，A2 侧 [${c.bSources.join(',') || '无电源'}]；需要一端接控制火线、另一端接控制零线（或另一相）。`);
+      msgs.push(`KM1 线圈尚未得电：A1 侧 [${c.aSources.join(',') || '无电源'}]，A2 侧 [${c.bSources.join(',') || '无电源'}]；需按下启动按钮 SB1（或经 13NO-14NO 自锁）使 A1 得 L1、A2 经 FU2:4 得 L2，形成 380V 回路。`);
     } else {
-      msgs.push(`${id} 线圈 A1/A2 当前没有接到电源，未吸合（21NC-22NC 保持闭合）。`);
+      msgs.push('KM1 线圈 A1/A2 尚未接入控制回路（或 FU2 控制电源未接通），KM1 未吸合，21NC-22NC 保持闭合。');
     }
+  }
+  if (has('KM2:A1')) {
+    const c = coils.KM2, on = km.KM2;
+    if (on) msgs.push(`KM2 线圈 A1-A2 形成 ${c.voltage}V（${c.type}）有效回路 → 吸合：主触点与 13NO-14NO 闭合，21NC-22NC 断开。`);
   }
   if (lamps.HL1.lit) msgs.push(`HL1 指示灯点亮（${lamps.HL1.voltage}V，${lamps.HL1.type}）。`);
   if (lamps.HL2.lit) msgs.push(`HL2 指示灯点亮（${lamps.HL2.voltage}V，${lamps.HL2.type}）。`);
+
+  const meterIds = ['A1', 'A2', 'A3'].filter(id => has(`${id}:1`));
+  if (meterIds.length && motor.running) {
+    const vals = meterIds.map(id => meters[id] || 0);
+    const shown = meterIds.map((id, i) => `${id} ${vals[i].toFixed(2)} A`).join('、');
+    if (vals.every(v => v > 0)) {
+      msgs.push(`电流互感器 TA1–TA3 二次侧经电流表闭合：读数 ${shown}（一次侧约 ${vals[0].toFixed(2)} A）。`);
+    } else {
+      msgs.push(`电动机已运行，但电流表读数不全（${shown}）：请检查对应 TA 的 S1/S2 与电流表 1/2 端是否接成闭合回路；TA 二次侧不得开路。`);
+    }
+  }
+
   if (motor.running) {
     msgs.push(`电动机 M 三端 U/V/W 分别得到 ${motor.phases.U}/${motor.phases.V}/${motor.phases.W} → 三相齐全，${motor.direction === 'forward' ? '正转（顺时针）' : '反转（逆时针）'}，约 ${Math.abs(motor.rpm)} r/min。`);
   } else if (motor.phaseLoss) {
-    msgs.push(`电动机 M 缺相：${motor.missingPhases.join('、')} 端未取得相线电位，立即停转！请检查 KM1/KM2 主触点、FR 与 M 的接线。`);
+    msgs.push(`电动机 M 缺相：${motor.missingPhases.join('、')} 端未取得相线电位，立即停转！请检查 KM1 主触点、FU1、TA 一次侧、FR 与 M 的接线。`);
   } else if (km.KM1 || km.KM2) {
     msgs.push('接触器已吸合，但电动机 U/V/W 未取得完整三相电源，电动机不转。');
   }
