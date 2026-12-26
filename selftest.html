@@ -50,7 +50,7 @@ try {
   const ids = COMPONENTS.map(c => c.id);
   const expectedIds = ['PWR', 'QF1', 'FU1', 'FU2', 'KM1', 'TA1', 'TA2', 'TA3', 'A1', 'A2', 'A3', 'FR', 'SB1', 'SB2', 'M'];
   check('元件清单为 15 个：PWR/QF1/FU1/FU2/KM1/TA1–3/A1–3/FR/SB1/SB2/M', COMPONENTS.length === 15 && expectedIds.every(id => ids.includes(id)), ids.join(','));
-  check('画布为 2000×1240、8px 栅格', BOARD.width === 2000 && BOARD.height === 1240 && BOARD.grid === 8, JSON.stringify(BOARD));
+  check('画布为 2000×1760、8px 栅格', BOARD.width === 2000 && BOARD.height === 1760 && BOARD.grid === 8, JSON.stringify(BOARD));
   check('旧科目残留端子 QF2/KM2/SB3/HL 均不存在', !TERMINALS['QF2:L'] && !TERMINALS['KM2:L1'] && !TERMINALS['SB3:3'] && !TERMINALS['HL1:X1'] && !TERMINALS['HL2:X1'], '发现旧端子');
   check('端子总数为 69 且 ID 唯一', TERMINAL_LIST.length === 69 && new Set(TERMINAL_LIST.map(t => t.id)).size === 69, 'count=' + TERMINAL_LIST.length);
   {

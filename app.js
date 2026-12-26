@@ -1,4 +1,4 @@
-// app.js — 低压电工实操台：状态、渲染、交互与仿真驱动
+// app.js — 高压电工实操台（K31-04 考证练习）：状态、渲染、交互与仿真驱动
 import {
   BOARD, TERMINAL_LIST, TERMINALS, OBSTACLES, COMPONENTS, COMPONENT_BY_ID,
   WIRE_COLORS, WIRE_COLOR_BY_KEY, renderDefs, renderBoardBase, renderComponents, kindLabel,

@@ -1,7 +1,9 @@
 // components.js — 固定布局、端子元数据与高精度 SVG 拟物元件渲染
-// K31-04 试点布局：2000×1240，四排导轨、主回路自上而下、控制回路居中、互感器/电流表居右
+// K31-04 布局（对照纸质图纸）：2000×1760；左列主回路自上而下（PWR+QF1 → FU1 → KM1 → TA/A → FR → M），
+// 右列控制回路自上而下（FU2 → SB2 停止 → SB1 启动），中间留出控制线走线走廊回到 KM1 线圈/自锁与 FR 95-96。
+// 行距：相邻两排元件之间留 96–112px 纵向通道，供主回路/控制回线折弯。
 
-export const BOARD = { width: 2000, height: 1240, grid: 8 };
+export const BOARD = { width: 2000, height: 1760, grid: 8 };
 
 /** 导线颜色定义：六种线色严格对应国标习惯与本项目判定口径 */
 export const WIRE_COLORS = [
@@ -13,12 +15,13 @@ export const WIRE_COLORS = [
   { key: 'control', label: '黑 (控制线)', short: '黑', stroke: '#222a32', glow: '#8f9fb0', phase: 'control' },
 ];
 
+// 导轨与各排元件中心对齐：PWR/QF1 排、FU1/FU2 排、KM1/SB2 排、TA+A/SB1 排、FR 排
 export const RAILS = [
-  { y: 160, x: 12, w: 1976 },
+  { y: 152, x: 12, w: 1976 },
   { y: 408, x: 12, w: 1976 },
-  { y: 672, x: 12, w: 1976 },
-  { y: 896, x: 12, w: 1976 },
-  { y: 1096, x: 12, w: 1976 },
+  { y: 680, x: 12, w: 1976 },
+  { y: 960, x: 12, w: 1976 },
+  { y: 1216, x: 12, w: 1976 },
 ];
 
 const P = (comp, port, x, y, side, name, kind, desc) => ({ id: `${comp}:${port}`, comp, port, x, y, side, name, kind, desc });
@@ -26,35 +29,53 @@ const P = (comp, port, x, y, side, name, kind, desc) => ({ id: `${comp}:${port}`
 /* ------------------------------------------------------------------ */
 /* 元件几何与端口（坐标全部为 8 的倍数，端口位于壳体边缘）              */
 /* ------------------------------------------------------------------ */
+/* —— 布局基准（全部为 8 的倍数）——
+ * 左列主回路：PWR + QF1 并排 → FU1 → KM1 → TA1–TA3（每只互感器右侧紧邻对应电流表 A1–A3）→ FR → M
+ * 右列控制回路：FU2 → SB2（停止，红/NC）→ SB1（启动，绿/NO），其下方与中间走廊留给回线
+ */
+const PWR_RECT = { x: 256, y: 56, w: 224, h: 160 };
+const QF1_RECT = { x: 512, y: 80, w: 192, h: 160 };
+/* 纵向行距：QF1 底 240 → FU 顶 336（96）；FU 底 480 → KM1 顶 584（104）；KM1 底 784 → TA 顶 896（112）；
+ * TA 底 1024 → FR 顶 1120（96）；FR 底 1312 → M 顶 1416（104）；M 底 1704，画布底 1760 */
+const FU1_RECT = { x: 360, y: 336, w: 160, h: 144 };
+const KM1_RECT = { x: 384, y: 584, w: 232, h: 200 };
+const TA_X = [352, 680, 1008], TA_Y = 896;            // TAk:P1 = x+48 → 400 / 728 / 1056，其中 TA1 与 KM1:T1 垂直对齐
+const METER_X = [552, 880, 1208], METER_Y = 896;      // Ak 紧邻 TAk 右侧 48px，端口与 TAk:S1/S2 同高
+const FR_RECT = { x: 408, y: 1120, w: 184, h: 192 };
+const MOTOR_RECT = { x: 384, y: 1416, w: 224, h: 288 };
+const FU2_RECT = { x: 1560, y: 336, w: 128, h: 144 };
+const SB2_RECT = { x: 1592, y: 616, w: 72, h: 136 };   // 中心 684，与 KM1 中心对齐
+const SB1_RECT = { x: 1592, y: 896, w: 72, h: 136 };   // 顶边与 TA 排对齐，中心 964
+
 const powerPorts = [
-  P('PWR', 'L1', 256, 96, 'right', 'L1 相线（黄）', 'source', '三相电源 L1 母排：经 QF1 第 1 极 → FU1:1，是主回路 L1 相（黄线）的源头。'),
-  P('PWR', 'L2', 256, 120, 'right', 'L2 相线（绿）', 'source', '三相电源 L2 母排：经 QF1 第 2 极 → FU1:3，主回路 L2 相用绿色线。'),
-  P('PWR', 'L3', 256, 144, 'right', 'L3 相线（红）', 'source', '三相电源 L3 母排：经 QF1 第 3 极 → FU1:5，主回路 L3 相用红色线。'),
-  P('PWR', 'N', 256, 168, 'right', 'N 中性线（淡蓝）', 'source', '工作零线 N 母排。K31-04 的控制回路为 380V 两相取电（L1/L2），不使用 N 线。'),
-  P('PWR', 'PE', 256, 192, 'right', 'PE 保护接地（黄绿双色）', 'source', '保护接地母排：只接电动机外壳 M:PE，用黄绿双色线，严禁与 N 或相线短接。'),
+  P('PWR', 'L1', PWR_RECT.x + PWR_RECT.w, PWR_RECT.y + 32, 'right', 'L1 相线（黄）', 'source', '三相电源 L1 母排：经 QF1 第 1 极 → FU1:1，是主回路 L1 相（黄线）的源头。'),
+  P('PWR', 'L2', PWR_RECT.x + PWR_RECT.w, PWR_RECT.y + 56, 'right', 'L2 相线（绿）', 'source', '三相电源 L2 母排：经 QF1 第 2 极 → FU1:3，主回路 L2 相用绿色线。'),
+  P('PWR', 'L3', PWR_RECT.x + PWR_RECT.w, PWR_RECT.y + 80, 'right', 'L3 相线（红）', 'source', '三相电源 L3 母排：经 QF1 第 3 极 → FU1:5，主回路 L3 相用红色线。'),
+  P('PWR', 'N', PWR_RECT.x + PWR_RECT.w, PWR_RECT.y + 104, 'right', 'N 中性线（淡蓝）', 'source', '工作零线 N 母排。K31-04 的控制回路为 380V 两相取电（L1/L2），不使用 N 线。'),
+  P('PWR', 'PE', PWR_RECT.x + PWR_RECT.w, PWR_RECT.y + 128, 'right', 'PE 保护接地（黄绿双色）', 'source', '保护接地母排：只接电动机外壳 M:PE，用黄绿双色线，严禁与 N 或相线短接。'),
 ];
 
-const qf1Xs = [384, 440, 496];
+const qf1Xs = [QF1_RECT.x + 40, QF1_RECT.x + 96, QF1_RECT.x + 152];
 const qf1Ports = [
-  ...qf1Xs.map((x, i) => P('QF1', `L${i + 1}`, x, 88, 'top', `L${i + 1} 进线端`, 'in', `QF1 第 ${i + 1} 极进线端，来自电源排 PWR:L${i + 1}（${['黄', '绿', '红'][i]}线）。拨柄 ON 时与 T${i + 1} 导通。`)),
-  ...qf1Xs.map((x, i) => P('QF1', `T${i + 1}`, x, 248, 'bottom', `T${i + 1} 出线端`, 'out', [
+  ...qf1Xs.map((x, i) => P('QF1', `L${i + 1}`, x, QF1_RECT.y, 'top', `L${i + 1} 进线端`, 'in', `QF1 第 ${i + 1} 极进线端，来自电源排 PWR:L${i + 1}（${['黄', '绿', '红'][i]}线）。拨柄 ON 时与 T${i + 1} 导通。`)),
+  ...qf1Xs.map((x, i) => P('QF1', `T${i + 1}`, x, QF1_RECT.y + QF1_RECT.h, 'bottom', `T${i + 1} 出线端`, 'out', [
     'QF1 第 1 极出线端，合闸时带 L1 电位：一路向下经 FU1:1 给主回路，另一路向右经 FU2:1 给控制回路（黄线）。',
     'QF1 第 2 极出线端，合闸时带 L2 电位：一路经 FU1:3 给主回路，另一路经 FU2:3 给控制回路（绿线）。',
     'QF1 第 3 极出线端，合闸时带 L3 电位，接 FU1:5（红线）。',
   ][i])),
 ];
 
-const fu1Xs = [336, 376, 416];
+const fu1Xs = [FU1_RECT.x + 40, FU1_RECT.x + 80, FU1_RECT.x + 120];
 const fu1Ports = [
-  ...fu1Xs.map((x, i) => P('FU1', ['1', '3', '5'][i], x, 336, 'top', `${['1', '3', '5'][i]} 进线端`, 'in', `FU1 第 ${i + 1} 相熔断器进线端，接 QF1:T${i + 1}（${['L1 黄', 'L2 绿', 'L3 红'][i]}线）；熔体完好时与 ${['2', '4', '6'][i]} 端直通。`)),
-  ...fu1Xs.map((x, i) => P('FU1', ['2', '4', '6'][i], x, 480, 'bottom', `${['2', '4', '6'][i]} 出线端`, 'out', `FU1 第 ${i + 1} 相熔断器出线端，接 KM1:L${i + 1}（接触器主触点进线）；经熔体与 ${['1', '3', '5'][i]} 端导通。`)),
+  ...fu1Xs.map((x, i) => P('FU1', ['1', '3', '5'][i], x, FU1_RECT.y, 'top', `${['1', '3', '5'][i]} 进线端`, 'in', `FU1 第 ${i + 1} 相熔断器进线端，接 QF1:T${i + 1}（${['L1 黄', 'L2 绿', 'L3 红'][i]}线）；熔体完好时与 ${['2', '4', '6'][i]} 端直通。`)),
+  ...fu1Xs.map((x, i) => P('FU1', ['2', '4', '6'][i], x, FU1_RECT.y + FU1_RECT.h, 'bottom', `${['2', '4', '6'][i]} 出线端`, 'out', `FU1 第 ${i + 1} 相熔断器出线端，接 KM1:L${i + 1}（接触器主触点进线）；经熔体与 ${['1', '3', '5'][i]} 端导通。`)),
 ];
 
 const fu2Ports = [
-  P('FU2', '1', 696, 336, 'top', '1 进线端（L1 支路）', 'in', 'FU2 第 1 个熔断器进线端：从 QF1:T1 取 L1 相电（黄线）。'),
-  P('FU2', '3', 760, 336, 'top', '3 进线端（L2 支路）', 'in', 'FU2 第 2 个熔断器进线端：从 QF1:T2 取 L2 相电（绿线）。'),
-  P('FU2', '2', 696, 480, 'bottom', '2 出线端（去 FR:95）', 'out', 'FU2 第 1 个熔断器出线端，接 FR:95；此端之后为控制线，用黑色线。'),
-  P('FU2', '4', 760, 480, 'bottom', '4 出线端（接 KM1:A2）', 'out', 'FU2 第 2 个熔断器出线端，接 KM1:A2（线圈出线端），用黑色线。'),
+  P('FU2', '1', FU2_RECT.x + 32, FU2_RECT.y, 'top', '1 进线端（L1 支路）', 'in', 'FU2 第 1 个熔断器进线端：从 QF1:T1 取 L1 相电（黄线）。'),
+  P('FU2', '3', FU2_RECT.x + 96, FU2_RECT.y, 'top', '3 进线端（L2 支路）', 'in', 'FU2 第 2 个熔断器进线端：从 QF1:T2 取 L2 相电（绿线）。'),
+  P('FU2', '2', FU2_RECT.x + 32, FU2_RECT.y + FU2_RECT.h, 'bottom', '2 出线端（去 FR:95）', 'out', 'FU2 第 1 个熔断器出线端，接 FR:95；此端之后为控制线，用黑色线。'),
+  P('FU2', '4', FU2_RECT.x + 96, FU2_RECT.y + FU2_RECT.h, 'bottom', '4 出线端（接 KM1:A2）', 'out', 'FU2 第 2 个熔断器出线端，接 KM1:A2（线圈出线端），用黑色线。'),
 ];
 
 function contactorPorts(id, xs, y) {
@@ -106,7 +127,7 @@ function meterPorts(id, x, y) {
   ];
 }
 
-const frX = 608, frY = 800;
+const frX = FR_RECT.x, frY = FR_RECT.y;
 const frPorts = [
   P('FR', 'L1', frX + 24, frY, 'top', 'L1 主回路进线', 'main', '热继电器主回路 L1 进线，接 TA1:P2（L1 相，黄线）。'),
   P('FR', 'L2', frX + 56, frY, 'top', 'L2 主回路进线', 'main', '热继电器主回路 L2 进线，接 TA2:P2（L2 相，绿线）。'),
@@ -130,28 +151,30 @@ function buttonPorts(id, xs, y, kind, label) {
 }
 
 const motorPorts = [
-  P('M', 'U', 1616 + 64, 936, 'top', 'U 相绕组', 'motor', '电动机 U 相绕组出线，接热继电器 FR:T1（L1，黄线）。'),
-  P('M', 'V', 1616 + 96, 936, 'top', 'V 相绕组', 'motor', '电动机 V 相绕组出线，接热继电器 FR:T2（L2，绿线）。'),
-  P('M', 'W', 1616 + 128, 936, 'top', 'W 相绕组', 'motor', '电动机 W 相绕组出线，接热继电器 FR:T3（L3，红线）。'),
-  P('M', 'PE', 1616 + 160, 936, 'top', 'PE 保护接地', 'pe', '电动机外壳保护接地端，只接电源排 PWR:PE（黄绿双色线），不参与绕组旋转判据。'),
+  P('M', 'U', MOTOR_RECT.x + 64, MOTOR_RECT.y, 'top', 'U 相绕组', 'motor', '电动机 U 相绕组出线，接热继电器 FR:T1（L1，黄线）。'),
+  P('M', 'V', MOTOR_RECT.x + 96, MOTOR_RECT.y, 'top', 'V 相绕组', 'motor', '电动机 V 相绕组出线，接热继电器 FR:T2（L2，绿线）。'),
+  P('M', 'W', MOTOR_RECT.x + 128, MOTOR_RECT.y, 'top', 'W 相绕组', 'motor', '电动机 W 相绕组出线，接热继电器 FR:T3（L3，红线）。'),
+  P('M', 'PE', MOTOR_RECT.x + 160, MOTOR_RECT.y, 'top', 'PE 保护接地', 'pe', '电动机外壳保护接地端，只接电源排 PWR:PE（黄绿双色线），不参与绕组旋转判据。'),
 ];
 
 const componentDefs = [
-  { id: 'PWR', type: 'power', name: '三相五线电源排', rect: { x: 32, y: 64, w: 224, h: 160 }, ports: powerPorts },
-  { id: 'QF1', type: 'breaker', name: '三相主回路断路器', rect: { x: 344, y: 88, w: 192, h: 160 }, ports: qf1Ports, poles: 3 },
-  { id: 'FU1', type: 'fuse', name: '主回路三相熔断器 FU1', rect: { x: 296, y: 336, w: 160, h: 144 }, ports: fu1Ports, poles: 3 },
-  { id: 'FU2', type: 'fuse', name: '控制回路熔断器 FU2', rect: { x: 664, y: 336, w: 128, h: 144 }, ports: fu2Ports, poles: 2 },
-  { id: 'KM1', type: 'contactor', name: '交流接触器 KM1', rect: { x: 320, y: 576, w: 232, h: 200 }, ports: contactorPorts('KM1', [336, 376, 416, 456, 496, 536], 576) },
-  { id: 'TA1', type: 'ct', name: '电流互感器 TA1（L1 相）', rect: { x: 600, y: 576, w: 152, h: 128 }, ports: ctPorts('TA1', 600, 576), phase: 'L1' },
-  { id: 'TA2', type: 'ct', name: '电流互感器 TA2（L2 相）', rect: { x: 1000, y: 576, w: 152, h: 128 }, ports: ctPorts('TA2', 1000, 576), phase: 'L2' },
-  { id: 'TA3', type: 'ct', name: '电流互感器 TA3（L3 相）', rect: { x: 1400, y: 576, w: 152, h: 128 }, ports: ctPorts('TA3', 1400, 576), phase: 'L3' },
-  { id: 'A1', type: 'meter', name: '电流表 A1（L1 相）', rect: { x: 816, y: 576, w: 88, h: 128 }, ports: meterPorts('A1', 816, 576), phase: 'L1' },
-  { id: 'A2', type: 'meter', name: '电流表 A2（L2 相）', rect: { x: 1216, y: 576, w: 88, h: 128 }, ports: meterPorts('A2', 1216, 576), phase: 'L2' },
-  { id: 'A3', type: 'meter', name: '电流表 A3（L3 相）', rect: { x: 1616, y: 576, w: 88, h: 128 }, ports: meterPorts('A3', 1616, 576), phase: 'L3' },
-  { id: 'FR', type: 'relay', name: '热继电器 FR', rect: { x: frX, y: frY, w: 184, h: 192 }, ports: frPorts },
-  { id: 'SB2', type: 'button', name: '停止按钮 SB2', rect: { x: 856, y: 352, w: 72, h: 136 }, ports: buttonPorts('SB2', [872, 904], 352, 'NC', '红色停止按钮 SB2'), variant: 'stop', kind: 'NC' },
-  { id: 'SB1', type: 'button', name: '启动按钮 SB1', rect: { x: 984, y: 352, w: 72, h: 136 }, ports: buttonPorts('SB1', [1000, 1032], 352, 'NO', '绿色启动按钮 SB1'), variant: 'start', kind: 'NO' },
-  { id: 'M', type: 'motor', name: '三相异步电动机 M', rect: { x: 1616, y: 936, w: 224, h: 288 }, ports: motorPorts },
+  // 左列主回路（自上而下）
+  { id: 'PWR', type: 'power', name: '三相五线电源排', rect: { ...PWR_RECT }, ports: powerPorts },
+  { id: 'QF1', type: 'breaker', name: '三相主回路断路器', rect: { ...QF1_RECT }, ports: qf1Ports, poles: 3 },
+  { id: 'FU1', type: 'fuse', name: '主回路三相熔断器 FU1', rect: { ...FU1_RECT }, ports: fu1Ports, poles: 3 },
+  { id: 'KM1', type: 'contactor', name: '交流接触器 KM1', rect: { ...KM1_RECT }, ports: contactorPorts('KM1', [KM1_RECT.x + 16, KM1_RECT.x + 56, KM1_RECT.x + 96, KM1_RECT.x + 136, KM1_RECT.x + 176, KM1_RECT.x + 216], KM1_RECT.y) },
+  { id: 'TA1', type: 'ct', name: '电流互感器 TA1（L1 相）', rect: { x: TA_X[0], y: TA_Y, w: 152, h: 128 }, ports: ctPorts('TA1', TA_X[0], TA_Y), phase: 'L1' },
+  { id: 'TA2', type: 'ct', name: '电流互感器 TA2（L2 相）', rect: { x: TA_X[1], y: TA_Y, w: 152, h: 128 }, ports: ctPorts('TA2', TA_X[1], TA_Y), phase: 'L2' },
+  { id: 'TA3', type: 'ct', name: '电流互感器 TA3（L3 相）', rect: { x: TA_X[2], y: TA_Y, w: 152, h: 128 }, ports: ctPorts('TA3', TA_X[2], TA_Y), phase: 'L3' },
+  { id: 'A1', type: 'meter', name: '电流表 A1（L1 相）', rect: { x: METER_X[0], y: METER_Y, w: 88, h: 128 }, ports: meterPorts('A1', METER_X[0], METER_Y), phase: 'L1' },
+  { id: 'A2', type: 'meter', name: '电流表 A2（L2 相）', rect: { x: METER_X[1], y: METER_Y, w: 88, h: 128 }, ports: meterPorts('A2', METER_X[1], METER_Y), phase: 'L2' },
+  { id: 'A3', type: 'meter', name: '电流表 A3（L3 相）', rect: { x: METER_X[2], y: METER_Y, w: 88, h: 128 }, ports: meterPorts('A3', METER_X[2], METER_Y), phase: 'L3' },
+  { id: 'FR', type: 'relay', name: '热继电器 FR', rect: { x: FR_RECT.x, y: FR_RECT.y, w: 184, h: 192 }, ports: frPorts },
+  { id: 'M', type: 'motor', name: '三相异步电动机 M', rect: { ...MOTOR_RECT }, ports: motorPorts },
+  // 右列控制回路（自上而下：FU2 → SB2 停止 → SB1 启动）
+  { id: 'FU2', type: 'fuse', name: '控制回路熔断器 FU2', rect: { ...FU2_RECT }, ports: fu2Ports, poles: 2 },
+  { id: 'SB2', type: 'button', name: '停止按钮 SB2', rect: { ...SB2_RECT }, ports: buttonPorts('SB2', [SB2_RECT.x + 16, SB2_RECT.x + 48], SB2_RECT.y, 'NC', '红色停止按钮 SB2'), variant: 'stop', kind: 'NC' },
+  { id: 'SB1', type: 'button', name: '启动按钮 SB1', rect: { ...SB1_RECT }, ports: buttonPorts('SB1', [SB1_RECT.x + 16, SB1_RECT.x + 48], SB1_RECT.y, 'NO', '绿色启动按钮 SB1'), variant: 'start', kind: 'NO' },
 ];
 
 export const COMPONENTS = componentDefs;
@@ -161,7 +184,7 @@ export const TERMINAL_LIST = componentDefs.flatMap(c => c.ports);
 export const TERMINALS = Object.fromEntries(TERMINAL_LIST.map(p => [p.id, p]));
 export const OBSTACLES = componentDefs.map(c => ({ id: c.id, ...c.rect }));
 
-export const MOTOR_CENTER = { x: 1616 + 112, y: 936 + 164, r: 94 };
+export const MOTOR_CENTER = { x: MOTOR_RECT.x + 112, y: MOTOR_RECT.y + 164, r: 94 };
 
 export const WIRE_COLOR_BY_KEY = Object.fromEntries(WIRE_COLORS.map(c => [c.key, c]));
 
@@ -282,14 +305,77 @@ export function renderBoardBase() {
       <line x1="${r.x + 4}" y1="${r.y + 12}" x2="${r.x + r.w - 4}" y2="${r.y + 12}" stroke="#6d7a88" stroke-width="1" opacity="0.7"/>
       <rect x="${r.x}" y="${r.y - 15}" width="${r.w}" height="30" rx="3" fill="none" stroke="#ffffff" stroke-width="0.6" opacity="0.5"/>
     </g>`).join('');
+  // —— 图纸对应分区：左列主回路 / 中间走线走廊 / 右列控制回路 ——
+  const zone = (x, y, w, h, fill, tagX, tagW, tag, tagFill) => `
+    <g class="zone-frame">
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${fill}" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="10 8"/>
+      <rect x="${tagX}" y="${y + 8}" width="${tagW}" height="24" rx="12" fill="${tagFill}" stroke="#ffffff" stroke-width="1" opacity="0.94"/>
+      <text x="${tagX + 14}" y="${y + 24.5}" font-size="11.2" font-weight="800" fill="#ffffff" letter-spacing="0.3">${tag}</text>
+    </g>`;
+  // 左侧主回路 6 步速记（对应纸质图纸自上而下；每块带浅色底板，避免压在导轨上看不清）
+  const notePill = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="#ffffff" fill-opacity="0.9" stroke="#c3d1de" stroke-width="0.9"/>`;
+  const mainSteps = [
+    [152, '① 电源 + 断路器', 'PWR 三相五线 → QF1 3P'],
+    [408, '② 主回路熔断器', 'FU1 三相（L1 / L2 / L3）'],
+    [684, '③ 交流接触器', 'KM1 主触点 + 线圈 + 辅助'],
+    [960, '④ 电流互感器 + 电流表', 'TA 串主回路；S1/S2 → 电流表'],
+    [1216, '⑤ 热继电器', 'FR 主回路 + 95-96 常闭'],
+    [1560, '⑥ 电动机', 'M 三相绕组 U/V/W + PE'],
+  ].map(([cy, title, sub]) => `
+    <g class="zone-note">
+      ${notePill(38, cy - 21, 208, 40)}
+      <circle cx="60" cy="${cy - 1}" r="10.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
+      <text x="60" y="${cy + 3}" text-anchor="middle" font-size="10.8" font-weight="800" fill="#2b6cb0">${title.slice(0, 1)}</text>
+      <text x="80" y="${cy - 2}" font-size="10.2" font-weight="800" fill="#3a536b">${title.slice(2)}</text>
+      <text x="80" y="${cy + 12}" font-size="8.2" font-weight="600" fill="#6f8296">${sub}</text>
+    </g>`).join('');
+  // 右侧控制回路 3 步 + 回线说明
+  const ctrlSteps = [
+    [408, '① 控制熔断器', 'FU2 两相取电 L1 / L2'],
+    [684, '② 停止按钮', 'SB2 红色 · 常闭 NC（1-2）'],
+    [964, '③ 启动按钮', 'SB1 绿色 · 常开 NO（3-4）'],
+  ].map(([cy, title, sub]) => `
+    <g class="zone-note">
+      ${notePill(1694, cy - 21, 276, 40)}
+      <circle cx="1716" cy="${cy - 1}" r="10.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
+      <text x="1716" y="${cy + 3}" text-anchor="middle" font-size="10.8" font-weight="800" fill="#1c7a6e">${title.slice(0, 1)}</text>
+      <text x="1736" y="${cy - 2}" font-size="10.2" font-weight="800" fill="#35555b">${title.slice(2)}</text>
+      <text x="1736" y="${cy + 12}" font-size="8.2" font-weight="600" fill="#6f8296">${sub}</text>
+    </g>`).join('');
+  const returnNote = `
+    <g class="zone-note">
+      ${notePill(1694, 1128, 276, 112)}
+      <circle cx="1716" cy="1148" r="10.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
+      <text x="1716" y="1152" text-anchor="middle" font-size="10.8" font-weight="800" fill="#1c7a6e">④</text>
+      <text x="1736" y="1145" font-size="10.2" font-weight="800" fill="#35555b">回线到主回路</text>
+      <text x="1736" y="1159" font-size="8.2" font-weight="600" fill="#6f8296">经走线走廊折回左列</text>
+      <line x1="1736" y1="1166" x2="1958" y2="1166" stroke="#d3dee8" stroke-width="0.8"/>
+      <text x="1736" y="1180" font-size="8.6" font-weight="700" fill="#4f6477">KM1:A2 → FU2:4</text>
+      <text x="1736" y="1195" font-size="8.6" font-weight="700" fill="#4f6477">SB1:4 / 14NO → KM1:A1</text>
+      <text x="1736" y="1210" font-size="8.6" font-weight="700" fill="#4f6477">SB1:3 → KM1:13（自锁上端）</text>
+      <text x="1736" y="1225" font-size="8.6" font-weight="700" fill="#4f6477">FU2:2 → FR:95；FR:96 → SB2:1</text>
+    </g>`;
   return `
     <rect x="0" y="0" width="${BOARD.width}" height="${BOARD.height}" fill="#eef1f4"/>
     <rect x="0" y="0" width="${BOARD.width}" height="${BOARD.height}" fill="url(#grid8)"/>
     <rect x="0" y="0" width="${BOARD.width}" height="${BOARD.height}" fill="url(#grid80)"/>
     <rect x="8" y="8" width="${BOARD.width - 16}" height="${BOARD.height - 16}" rx="8" fill="none" stroke="#c7d0d9" stroke-width="1.2"/>
     <rect x="0" y="0" width="${BOARD.width}" height="28" fill="#e7ebef" opacity="0.65"/>
-    <text x="24" y="19" font-size="10.5" fill="#727f8c" font-weight="600" letter-spacing="1.2">K31-04 · 带熔断器（断路器）、仪表、电流互感器的三相异步电动机电路 · 固定元件 / 8px 栅格 / 正交布线</text>
+    <text x="24" y="19" font-size="10.5" fill="#727f8c" font-weight="600" letter-spacing="1.2">K31-04 · 带熔断器（断路器）、仪表、电流互感器的三相异步电动机电路 · 左列主回路 / 右列控制回路 · 8px 栅格 / 正交布线</text>
     ${rails}
+    ${zone(24, 40, 1296, 1704, 'rgba(43, 123, 240, 0.028)', 724, 566, '主回路（左列）· 电源 PWR + QF1 → FU1 → KM1 → TA1–3 / A1–3 → FR → M', '#2b6cb0')}
+    ${zone(1536, 40, 440, 1704, 'rgba(20, 150, 130, 0.03)', 1598, 316, '控制回路（右列）· FU2 → SB2 停止 → SB1 启动', '#14857a')}
+    <g class="zone-corridor">
+      <line x1="1332" y1="48" x2="1332" y2="1736" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>
+      <line x1="1524" y1="48" x2="1524" y2="1736" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>
+      <text x="1428" y="66" text-anchor="middle" font-size="11.5" font-weight="800" fill="#5c7083" letter-spacing="2">走线走廊</text>
+      <text x="1428" y="84" text-anchor="middle" font-size="8.6" font-weight="600" fill="#8798a8">控制线回左列：</text>
+      <text x="1428" y="97" text-anchor="middle" font-size="8.6" font-weight="600" fill="#8798a8">KM1 线圈 / 自锁 · FR 95-96</text>
+      <path d="M 1470 118 H 1388 M 1396 111 L 1388 118 L 1396 125" fill="none" stroke="#9fb3c8" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    ${mainSteps}
+    ${ctrlSteps}
+    ${returnNote}
   `;
 }
 
