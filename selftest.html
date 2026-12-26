@@ -31,6 +31,8 @@ function adopt(d, sim) {
   return d;
 }
 function runStart(d, wires = T.refWires) {
+  // 夹具：按下启动按钮 SB1（常开 NO 3-4）→ KM1 吸合并通过 13NO-14NO 自锁 → 松开 SB1 仍保持运行
+  d.SB1.pressed = true;
   let s = simulate(d, wires);
   adopt(d, s);
   d.SB1.pressed = false;
@@ -173,9 +175,10 @@ try {
     check('FR 复位（RESET）后未按启动：KM1 保持释放，需重新启动', !r.coils.KM1.active && !r.motor.running, JSON.stringify(r.coils.KM1));
     r = runStart(d2);
     check('FR 复位后重新点按 SB1：KM1 吸合自锁、电机运行', r.coils.KM1.active && r.motor.running && r.meters.A1 === 1.15, JSON.stringify(r.coils.KM1));
-    // FR 常闭触点静态导通边存在、脱扣后 97-98 导通
-    const linksNormal = getPassiveLinks(d2);
-    const linksTrip = getPassiveLinks({ ...d2, FR: { tripped: true, setting: 2.5 } });
+    // FR 常闭触点静态导通边存在、脱扣后 97-98 导通（用独立的未吸合、未脱扣初始状态检查）
+    const dIdle = baseDevices();
+    const linksNormal = getPassiveLinks(dIdle);
+    const linksTrip = getPassiveLinks({ ...dIdle, FR: { tripped: true, setting: 2.5 } });
     const hasLink = (links, a, b) => links.some(l => (l.a === a && l.b === b) || (l.a === b && l.b === a));
     check('内部导通边：未脱扣时 FR:95-96 导通、脱扣后断开并 97-98 闭合', hasLink(linksNormal, 'FR:95', 'FR:96') && !hasLink(linksTrip, 'FR:95', 'FR:96') && hasLink(linksTrip, 'FR:97', 'FR:98'), '');
     check('内部导通边：FU1 三相、FU2 两相、TA 一次侧 P1-P2 常通', ['FU1:1|FU1:2', 'FU1:3|FU1:4', 'FU1:5|FU1:6', 'FU2:1|FU2:2', 'FU2:3|FU2:4', 'TA1:P1|TA1:P2', 'TA2:P1|TA2:P2', 'TA3:P1|TA3:P2'].every(p => { const [a, b] = p.split('|'); return hasLink(linksNormal, a, b); }), '');
@@ -223,10 +226,11 @@ try {
       ['电源排 PWR:L1-PWR:L2 相间短路', { from: 'PWR:L1', to: 'PWR:L2' }, '相间短路', ['L1', 'L2']],
       ['电源排 PWR:L1-PWR:PE 相-保护线短路', { from: 'PWR:L1', to: 'PWR:PE' }, '相-保护线短路', ['L1', 'PE']],
       ['控制熔断器出线 FU2:2-FU2:4 借用 L1/L2 短路', { from: 'FU2:2', to: 'FU2:4' }, '相间短路', ['L1', 'L2']],
-      ['KM1 线圈两端 A1-A2 被短接', { from: 'KM1:A1', to: 'KM1:A2' }, '相间短路', ['L1', 'L2']],
+      ['KM1 线圈两端 A1-A2 被短接', { from: 'KM1:A1', to: 'KM1:A2' }, '相间短路', ['L1', 'L2'], { SB1: { pressed: true } }],
     ];
-    for (const [name, wire, kind, srcs] of cases) {
-      const s = simulate(baseDevices(), withExtra(wire));
+    for (const [name, wire, kind, srcs, extra] of cases) {
+      // A1-A2 短接需在按下 SB1 时 L1 才到达 A1 侧，故该用例带 SB1 按下的前置状态
+      const s = simulate(baseDevices(extra), withExtra(wire));
       check('短路-' + name + '：触发短路并跳 QF1（tripped 仅 QF1）', s.shortCircuit && s.fault && s.fault.kinds.includes(kind) && s.tripped.length === 1 && s.tripped[0] === 'QF1' && s.fault.trip === 'QF1', JSON.stringify({ tripped: s.tripped, kinds: s.fault && s.fault.kinds }));
       check('短路-' + name + '：故障源含 ' + srcs.join('+') + '，短路线被定位且各表回 0、电机停转', s.fault && srcs.every(x => s.fault.sources.includes(x)) && s.fault.wireIds.includes('bad') && s.fault.terminals.includes(wire.from) && s.fault.terminals.includes(wire.to) && meterZero(s) && !s.motor.running && !s.devices.KM1.energized, JSON.stringify({ src: s.fault && s.fault.sources, wires: s.fault && s.fault.wireIds, meters: s.meters }));
     }

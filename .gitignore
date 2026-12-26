@@ -1,7 +1,10 @@
-﻿artifacts/*.png
+artifacts/*.png
 *.log
 .DS_Store
 Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+_measure.html
+_measure.ps1
+jpg/_k3104_*.png

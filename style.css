@@ -200,7 +200,7 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 #board { display: block; width: 100%; height: auto; user-select: none; -webkit-user-select: none; touch-action: pan-x pan-y; font-family: var(--font); }
 #layer-board, #layer-ref, #layer-components, #layer-preview, #layer-overlay { pointer-events: none; }
 #layer-wires { pointer-events: none; }
-#layer-wires .wire { pointer-events: all; cursor: pointer; }
+#layer-wires .wire { pointer-events: none; }
 #layer-hits .terminal-hit-top { pointer-events: all; cursor: crosshair; }
 #layer-components .breaker, #layer-components .pushbutton, #layer-components .fr-stop, #layer-components .fr-reset { pointer-events: all; }
 .breaker, .pushbutton, .fr-stop, .fr-reset { cursor: pointer; }

@@ -317,6 +317,13 @@ function renderDevices() {
     }
     deviceEls.motor.dataset.motorState = motorState;
     deviceEls.motor.dataset.direction = direction;
+    const statusText = deviceEls.motor.querySelector('.motor-status-text');
+    if (statusText) {
+      statusText.textContent = motorState === 'forward' ? '运行 · 正转'
+        : motorState === 'reverse' ? '运行 · 反转'
+        : motorState === 'phase-loss' ? '停转 · 缺相'
+        : '停转 · 待机';
+    }
   }
 }
 
