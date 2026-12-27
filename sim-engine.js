@@ -665,7 +665,7 @@ function buildMessagesK3104({ devices, km, coils, lamps, meters, motor, validWir
 }
 
 /* —— 通用文案：按电路类型（motor / lighting / distribution）生成 —— */
-const BRANCH_NAMES = { QF2: '插座（漏电保护）支路', QF3: '照明 1 支路', QF4: '照明 2 支路', QF5: '备用支路' };
+const BRANCH_NAMES = { QF2: '厨卫插座', QF3: '房间插座', QF4: '照明 1', QF5: '照明 2' };
 function buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, loads, validWires }) {
   const T = ctx.terminals;
   const msgs = [];
@@ -726,12 +726,11 @@ function buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, l
     if (has('SPD:L')) msgs.push(loads.spd.live ? '电涌保护器 SPD 已接入 ' + loads.spd.voltage + 'V（' + loads.spd.type + '）电源，处于正常监视状态。' : '电涌保护器 SPD 未得电或接线不完整：上端 L、N 应取自 QF1 出线，PE 端接至地排。');
     if (ctx.kind === 'distribution') {
       for (const id of ['QF2', 'QF3', 'QF4', 'QF5']) {
-        if (!has(id + ':L') || id === 'QF2') continue;
+        if (!has(id + ':L')) continue;
         const b = loads.branches[id];
         if (!b) continue;
-        if (id === 'QF5') continue; // QF5 为备用 1P 支路，不单独播报
         if (b.live) msgs.push((BRANCH_NAMES[id] || id) + '（' + id + ' 负载侧）已得电。');
-        else if (devices[id].closed) msgs.push((BRANCH_NAMES[id] || id) + '（' + id + '）已合闸但负载侧未完全得电：请检查 L 与 N 接线。');
+        else if (devices[id].closed) msgs.push((BRANCH_NAMES[id] || id) + '（' + id + '）已合闸但负载侧未完全得电：请检查 ' + (has(id + ':N') ? 'L 与 N' : 'L') + ' 接线。');
       }
     }
   }

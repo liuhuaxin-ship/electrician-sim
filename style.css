@@ -31,6 +31,8 @@
   --radius-sm: 10px;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+  /* 顶部吸顶栏的实际高度（app.js 用 ResizeObserver 实时写入），侧栏吸顶与 Toast 定位共用 */
+  --top-shell-h: 112px;
 }
 
 * { box-sizing: border-box; }
@@ -220,11 +222,12 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 
 /* ---------------- 侧栏 ---------------- */
 .sidebar {
-  position: sticky; top: 126px;
+  position: sticky; top: calc(var(--top-shell-h) + 14px);
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
   box-shadow: var(--shadow-sm); overflow: hidden;
   display: flex; flex-direction: column;
-  max-height: calc(100vh - 142px);
+  /* 底部预留 54px：页脚约 36px + 布局下内边距 12px + 余量，避免滚到页面最底部时侧栏被容器底边顶进吸顶栏 */
+  max-height: calc(100vh - var(--top-shell-h) - 68px);
 }
 .side-tabs { display: grid; grid-template-columns: repeat(4, 1fr); background: #f5f8fa; border-bottom: 1px solid var(--line); padding: 6px 6px 0; gap: 2px; }
 .side-tab {
@@ -500,15 +503,16 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .tooltip .tt-ref { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, .12); color: #ffe1a3; font-size: 11.5px; }
 .tooltip .tt-ref b { color: #fff; }
 
-.toast-stack { position: fixed; right: 18px; bottom: 18px; z-index: 90; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
+/* Toast 位于画布顶部居中（吸顶栏下方），不拦截任何鼠标 / 触摸事件，避免遮挡画布右侧按钮 */
+.toast-stack { position: fixed; left: 0; right: 0; top: calc(var(--top-shell-h) + 68px); z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 12px; pointer-events: none; }
 .toast {
-  pointer-events: auto; max-width: min(390px, calc(100vw - 36px));
+  pointer-events: none; max-width: min(440px, calc(100vw - 24px));
   display: flex; align-items: flex-start; gap: 8px;
   padding: 10px 13px; border-radius: 12px; background: #1b2a3a; color: #f2f6fa;
   box-shadow: 0 12px 30px rgba(8, 18, 30, .26); font-size: 12.5px; line-height: 1.55;
   animation: toastIn .22s cubic-bezier(.2, .8, .2, 1);
 }
-.toast.is-leaving { opacity: 0; transform: translateY(6px); transition: opacity .2s, transform .2s; }
+.toast.is-leaving { opacity: 0; transform: translateY(-6px); transition: opacity .2s, transform .2s; }
 .toast .toast-ico { flex: 0 0 auto; font-weight: 900; }
 .toast.type-success { background: #123c2a; color: #e9fff3; }
 .toast.type-success .toast-ico { color: #66e59e; }
@@ -549,7 +553,7 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 @keyframes tripPulse { 0% { transform: scale(.7); opacity: 1; } 100% { transform: scale(1.2); opacity: 0; } }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes tipIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes toastIn { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes toastIn { from { opacity: 0; transform: translateY(-10px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 @keyframes modalIn { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
 /* ---------------- 响应式 ---------------- */
@@ -565,6 +569,8 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   .color-swatch .swatch-key { display: none; }
 }
 @media (max-width: 1100px) {
+  /* 单列布局下侧栏已不再吸顶，顶部栏也停止吸顶：避免多行页签组成的高 banner 在向下滚动时压住画布 */
+  .top-shell { position: static; }
   .layout { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: static; max-height: none; }
   .side-body { overflow: visible; max-height: none; }
@@ -573,7 +579,6 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   .canvas-inner { min-width: 900px; }
 }
 @media (max-width: 860px) {
-  .top-shell { position: static; }
   .topbar { flex-wrap: wrap; row-gap: 8px; }
   .brand { flex: 1 1 auto; }
   .mode-switch { order: 3; margin: 0; flex: 1 1 100%; justify-content: center; }
@@ -606,7 +611,7 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   .color-swatch .swatch-label-long { display: none; }
   .side-body { padding: 13px 12px 16px; }
   .metric-grid { grid-template-columns: 1fr 1fr; }
-  .toast-stack { right: 10px; bottom: 10px; left: 10px; align-items: stretch; }
+  .toast-stack { top: calc(var(--top-shell-h) + 8px); padding: 0 10px; align-items: stretch; }
   .toast { max-width: none; }
 }
 

@@ -492,7 +492,7 @@ function renderBar(c) {
     + '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="9" fill="#f4f6f8" stroke="#8e9aa6" stroke-width="1.3"/>'
     + '<rect x="' + (x + 12) + '" y="' + (y + 28) + '" width="' + (w - 24) + '" height="32" rx="6" fill="' + fill + '" stroke="#3f4a55" stroke-width="1.1"/>' + dots
     + lab(x + w / 2, y + 62, key === 'N' ? 'N · 零排' : 'PE · 地排', { size: 11, fill: '#2f3b47', weight: 800 })
-    + lab(c.x + w / 2, y + 20, key, { size: 9, fill: '#3d4956', weight: 800 })
+    + lab(x + w / 2, y + 20, key, { size: 9, fill: '#3d4956', weight: 800 })
     + portsFor(c) + '</g>';
 }
 

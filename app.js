@@ -950,7 +950,7 @@ function renderAllDynamic() {
 /* 提示与确认框                                                        */
 /* ------------------------------------------------------------------ */
 const toastHistory = [];
-function toast(message, type = 'info', duration = 2800) {
+function toast(message, type = 'info', duration = 2400) {
   const icons = { info: 'ℹ', success: '✓', warn: '!', error: '✕' };
   toastHistory.push(message);
   const el = document.createElement('div');
@@ -1717,12 +1717,25 @@ function buildStaticSvg() {
   }
 }
 
+/* 把顶部吸顶栏的真实高度写入 --top-shell-h：页签换行、模式切换或窗口缩放后，
+   侧栏吸顶偏移与 Toast 位置都会跟着更新，不会被吸顶栏盖住。 */
+function syncTopShellHeight() {
+  const shell = document.querySelector('.top-shell');
+  if (!shell) return;
+  const h = Math.ceil(shell.getBoundingClientRect().height);
+  if (h > 0) document.documentElement.style.setProperty('--top-shell-h', h + 'px');
+}
+
 function init() {
   hydrateState();
   applyLayout();
   buildStaticSvg();
   buildPalette();
   renderTaskTabs();
+  syncTopShellHeight();
+  const shell = document.querySelector('.top-shell');
+  if (shell && typeof ResizeObserver === 'function') new ResizeObserver(syncTopShellHeight).observe(shell);
+  window.addEventListener('resize', syncTopShellHeight);
   bindEvents();
   resetTimer();
   startTimer();
