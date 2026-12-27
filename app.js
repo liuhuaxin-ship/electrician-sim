@@ -4,6 +4,7 @@ import { getLayout } from './layouts.js';
 import { Router, pointsToPath, midpointOfPolyline } from './router.js';
 import { createDefaultDevices, simulate, MAX_ITER } from './sim-engine.js';
 import { TASKS, getTask, referenceWires, checkWiring, expectedColorKey } from './tasks.js';
+import { getRefSchematic } from './ref-schematics.js';
 
 /* ------------------------------------------------------------------ */
 /* 基础常量与 DOM                                                      */
@@ -42,6 +43,7 @@ const panelTask = $('panel-task');
 const panelDiag = $('panel-diag');
 const panelCheck = $('panel-check');
 const panelWires = $('panel-wires');
+const panelRef = $('panel-ref');
 const wiresTabCount = $('wires-count');
 const statusColor = $('status-color');
 const statusPending = $('status-pending');
@@ -58,6 +60,11 @@ const modalTitle = $('modal-title');
 const modalBody = $('modal-body');
 const modalCancel = $('modal-cancel');
 const modalConfirm = $('modal-confirm');
+const refLightbox = $('ref-lightbox');
+const refLightboxTitle = $('ref-lightbox-title');
+const refLightboxStage = $('ref-lightbox-stage');
+const refLightboxCanvas = $('ref-lightbox-canvas');
+const refZoomLabel = $('ref-zoom-label');
 
 /* ------------------------------------------------------------------ */
 /* 运行时状态                                                          */
@@ -69,7 +76,7 @@ const state = {
   selectedColor: 'L1',
   wiresByTask: Object.fromEntries(TASKS.map(t => [t.id, []])),
   showRef: false,
-  sideTab: 'task',               // task | diag | check | wires
+  sideTab: 'task',               // task | diag | check | wires | ref
   // 以下为运行时状态，不持久化
   devices: createDefaultDevices(false),
   sim: null,
@@ -97,6 +104,10 @@ let modalConfirmHandler = null;
 let modalLastFocus = null;
 const tripTimers = { QF1: null, QF2: null, QF3: null, QF4: null, QF5: null };
 const openModalEls = {};
+// 参考图纸灯箱视图（不持久化）：z 为缩放倍率，x/y 为图纸左上角在舞台内的像素偏移
+const refView = { id: null, w: 0, h: 0, z: 1, fitZ: 1, x: 0, y: 0, open: false };
+let refLastFocus = null;
+let refDragging = null;
 
 /* ------------------------------------------------------------------ */
 /* 小工具                                                              */
@@ -880,6 +891,30 @@ function renderWiresPanel() {
   }).join('') + '</div>';
 }
 
+function renderRefPanel() {
+  const ref = getRefSchematic(state.taskId);
+  if (!ref) {
+    panelRef.innerHTML = '<div class="empty-state"><strong>暂无参考图纸</strong>当前科目没有配套的电子版参考原理图。</div>';
+    return;
+  }
+  const exam = isExam();
+  const examNote = exam
+    ? '<div class="ref-exam-note"><strong>考场模式也可查看图纸</strong>真实考场会发放原理图照着接线，所以这里保留查看入口；「识图要点」与画布上的参考接线虚线叠加在考场模式下不显示。</div>'
+    : '';
+  const points = !exam && ref.points.length
+    ? '<div class="section-title teal">识图要点</div><ul class="ref-points">' + ref.points.map(p => '<li>' + esc(p) + '</li>').join('') + '</ul>'
+    : '';
+  panelRef.innerHTML = '<div class="panel-badge-row"><span class="badge badge-blue">' + esc(ref.badge) + '</span><span class="badge badge-teal">电子版参考原理图</span><span class="badge badge-gray">矢量重绘</span></div>'
+    + '<h2 class="panel-title">' + esc(ref.heading) + '</h2>'
+    + '<p class="panel-sub">' + esc(ref.sub) + '</p>'
+    + '<button type="button" class="ref-card" data-ref-open="1" title="点击放大查看" aria-label="放大查看 ' + esc(ref.title) + ' 电子版参考原理图">'
+    + ref.svg
+    + '<span class="ref-card-foot"><span class="ref-card-zoom">🔍 点击放大查看</span><span class="ref-card-hint">滚轮缩放 · 拖动平移</span></span>'
+    + '</button>'
+    + '<p class="ref-tip">图纸按考场原图用文字与线条重绘，元件代号、端子号与线色说明均已标全；接线时对照图纸选端子、选线色即可。</p>'
+    + examNote + points;
+}
+
 function renderPanels() {
   sideTabs.querySelectorAll('.side-tab').forEach(btn => {
     const on = btn.dataset.tab === state.sideTab;
@@ -889,10 +924,12 @@ function renderPanels() {
   panelDiag.hidden = state.sideTab !== 'diag';
   panelCheck.hidden = state.sideTab !== 'check';
   panelWires.hidden = state.sideTab !== 'wires';
+  panelRef.hidden = state.sideTab !== 'ref';
   renderTaskPanel();
   renderDiagPanel();
   renderCheckPanel();
   renderWiresPanel();
+  renderRefPanel();
   wiresTabCount.textContent = String(currentWires().length);
   wiresTabCount.classList.toggle('has-errors', !!(state.checkResult && !state.checkResult.result.passed));
 }
@@ -990,6 +1027,163 @@ function closeModal(restoreFocus = true) {
 /* ------------------------------------------------------------------ */
 /* 导线编辑、撤销与重做                                                */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* 参考图纸灯箱（放大查看）                                            */
+/* ------------------------------------------------------------------ */
+function refStageSize() {
+  return { sw: refLightboxStage.clientWidth || 1, sh: refLightboxStage.clientHeight || 1 };
+}
+
+// 限制平移范围：图纸在视野内至少保留一段边距，不会被拖到完全看不见
+function refClampPan() {
+  const { sw, sh } = refStageSize();
+  const marginX = Math.min(90, sw * 0.4), marginY = Math.min(90, sh * 0.4);
+  refView.x = clamp(refView.x, marginX - refView.w * refView.z, sw - marginX);
+  refView.y = clamp(refView.y, marginY - refView.h * refView.z, sh - marginY);
+}
+
+function applyRefView() {
+  if (!refView.id) return;
+  refLightboxCanvas.style.width = refView.w + 'px';
+  refLightboxCanvas.style.height = refView.h + 'px';
+  refLightboxCanvas.style.transform = 'translate(' + refView.x.toFixed(2) + 'px,' + refView.y.toFixed(2) + 'px) scale(' + refView.z.toFixed(4) + ')';
+  refZoomLabel.textContent = Math.round(refView.z * 100) + '%';
+}
+
+// 适应窗口：整张图纸缩放到舞台内并居中
+function refFit() {
+  if (!refView.open || !refView.id) return;
+  const { sw, sh } = refStageSize();
+  if (refLightboxStage.clientWidth < 2 || refLightboxStage.clientHeight < 2) return;
+  const fitZ = Math.min(sw / refView.w, sh / refView.h) * 0.97;
+  refView.fitZ = fitZ;
+  refView.z = fitZ;
+  refView.x = (sw - refView.w * fitZ) / 2;
+  refView.y = (sh - refView.h * fitZ) / 2;
+  applyRefView();
+}
+
+// 以 (cx, cy)（相对舞台左上角）为锚点缩放：缩放前后光标下的图纸位置不变
+function refZoomAt(factor, cx, cy) {
+  if (!refView.open || !refView.id) return;
+  const oldZ = refView.z;
+  const newZ = clamp(oldZ * factor, 0.15, 6);
+  if (Math.abs(newZ - oldZ) < 1e-6) return;
+  const k = newZ / oldZ;
+  refView.x = cx - (cx - refView.x) * k;
+  refView.y = cy - (cy - refView.y) * k;
+  refView.z = newZ;
+  refClampPan();
+  applyRefView();
+}
+
+function refZoomCenter(factor) {
+  const { sw, sh } = refStageSize();
+  refZoomAt(factor, sw / 2, sh / 2);
+}
+
+// 原始大小 100%（1 个图纸单位 = 1 CSS 像素）并居中
+function refResetZoom() {
+  if (!refView.open || !refView.id) return;
+  const { sw, sh } = refStageSize();
+  refView.z = 1;
+  refView.x = (sw - refView.w) / 2;
+  refView.y = (sh - refView.h) / 2;
+  applyRefView();
+}
+
+function openRefLightbox() {
+  const ref = getRefSchematic(state.taskId);
+  if (!ref || refView.open) return;
+  refLastFocus = document.activeElement;
+  refView.open = true;
+  refView.id = ref.id; refView.w = ref.w; refView.h = ref.h;
+  refView.z = 1; refView.fitZ = 1; refView.x = 0; refView.y = 0;
+  refLightboxTitle.textContent = ref.badge + ' · ' + ref.title;
+  refLightboxCanvas.innerHTML = ref.svg;
+  refLightboxStage.classList.remove('is-dragging');
+  refDragging = null;
+  refLightbox.hidden = false;
+  refFit();
+  try { refLightboxStage.focus({ preventScroll: true }); } catch (err) { /* ignore */ }
+}
+
+function closeRefLightbox(restoreFocus = true) {
+  if (!refView.open) return;
+  refView.open = false;
+  refView.id = null;
+  refDragging = null;
+  refLightboxStage.classList.remove('is-dragging');
+  refLightbox.hidden = true;
+  refLightboxCanvas.innerHTML = '';
+  refLightboxCanvas.removeAttribute('style');
+  if (restoreFocus && refLastFocus && typeof refLastFocus.focus === 'function') {
+    try { refLastFocus.focus({ preventScroll: true }); } catch (err) { /* ignore */ }
+  }
+  refLastFocus = null;
+}
+
+// 灯箱开着时切换科目：换成新科目的图纸并重新适应窗口
+function refreshRefLightbox() {
+  if (!refView.open) return;
+  const ref = getRefSchematic(state.taskId);
+  if (!ref) { closeRefLightbox(false); return; }
+  if (ref.id === refView.id) return;
+  refView.id = ref.id; refView.w = ref.w; refView.h = ref.h;
+  refLightboxTitle.textContent = ref.badge + ' · ' + ref.title;
+  refLightboxCanvas.innerHTML = ref.svg;
+  refDragging = null;
+  refLightboxStage.classList.remove('is-dragging');
+  refFit();
+}
+
+function onRefStageWheel(e) {
+  if (!refView.open) return;
+  e.preventDefault();
+  const raw = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 300 : e.deltaY;
+  const factor = Math.exp(-raw * 0.0018);
+  const rect = refLightboxStage.getBoundingClientRect();
+  refZoomAt(factor, e.clientX - rect.left, e.clientY - rect.top);
+}
+
+function onRefStagePointerDown(e) {
+  if (!refView.open || e.button !== 0) return;
+  refDragging = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: refView.x, oy: refView.y, moved: false };
+  try { refLightboxStage.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+}
+
+function onRefStagePointerMove(e) {
+  if (!refDragging || e.pointerId !== refDragging.id) return;
+  const dx = e.clientX - refDragging.sx, dy = e.clientY - refDragging.sy;
+  if (!refDragging.moved && Math.abs(dx) + Math.abs(dy) > 4) {
+    refDragging.moved = true;
+    refLightboxStage.classList.add('is-dragging');
+  }
+  if (!refDragging.moved) return;
+  refView.x = refDragging.ox + dx;
+  refView.y = refDragging.oy + dy;
+  refClampPan();
+  applyRefView();
+  e.preventDefault();
+}
+
+function onRefStagePointerUp(e) {
+  if (!refDragging || e.pointerId !== refDragging.id) return;
+  try { refLightboxStage.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  refDragging = null;
+  refLightboxStage.classList.remove('is-dragging');
+}
+
+// 双击：未放大时以双击位置为中心放大（至少到 100%），已放大时还原为适应窗口
+function onRefStageDblClick(e) {
+  if (!refView.open) return;
+  e.preventDefault();
+  if (refView.z > refView.fitZ * 1.2 + 1e-6) { refFit(); return; }
+  const rect = refLightboxStage.getBoundingClientRect();
+  const targetZ = Math.max(refView.z * 1.8, 1);
+  refZoomAt(targetZ / refView.z, e.clientX - rect.left, e.clientY - rect.top);
+}
+
 function afterWiresChanged() {
   state.pendingTerminal = null;
   if (state.selectedWireId && !currentWires().some(w => w.id === state.selectedWireId)) state.selectedWireId = null;
@@ -1330,11 +1524,12 @@ function switchTask(id) {
   state.selectedWireId = null;
   state.checkResult = null;
   state.checkExpanded = false;
-  state.sideTab = 'task';
+  if (state.sideTab !== 'ref') state.sideTab = 'task';
   if (isExam()) state.showRef = false;
   resetDevices();
   hideTooltipOnly();
   applyLayout();
+  refreshRefLightbox();
   buildStaticSvg();
   resetTimer();
   updateTaskTabsState();
@@ -1541,6 +1736,15 @@ function onGlobalKeyDown(e) {
     if (e.key === 'Escape') { e.preventDefault(); closeModal(); }
     return;
   }
+  if (refView.open) {
+    const k = e.key;
+    if (k === 'Escape') { e.preventDefault(); closeRefLightbox(); }
+    else if (k === '+' || k === '=') { e.preventDefault(); refZoomCenter(1.25); }
+    else if (k === '-' || k === '_') { e.preventDefault(); refZoomCenter(0.8); }
+    else if (k === '0') { e.preventDefault(); refFit(); }
+    else if (k === '1') { e.preventDefault(); refResetZoom(); }
+    return; // 灯箱打开时屏蔽画布快捷键（Delete / Ctrl+Z 等）
+  }
   const t = e.target;
   const tag = (t && t.tagName ? t.tagName : '').toLowerCase();
   const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable);
@@ -1608,6 +1812,8 @@ function bindEvents() {
     renderPanels();
   });
   sideBody.addEventListener('click', (e) => {
+    const refOpen = e.target.closest ? e.target.closest('[data-ref-open]') : null;
+    if (refOpen) { openRefLightbox(); return; }
     const del = e.target.closest ? e.target.closest('[data-wire-del]') : null;
     if (del) { deleteWire(del.dataset.wireDel); return; }
     const toggle = e.target.closest ? e.target.closest('[data-check-toggle]') : null;
@@ -1652,6 +1858,26 @@ function bindEvents() {
     if (fn) fn();
   });
   modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+
+  // 参考图纸灯箱
+  refLightbox.addEventListener('click', (e) => {
+    if (e.target === refLightbox) { closeRefLightbox(); return; }
+    const tool = e.target.closest ? e.target.closest('[data-ref-zoom]') : null;
+    if (!tool) return;
+    const act = tool.dataset.refZoom;
+    if (act === 'in') refZoomCenter(1.25);
+    else if (act === 'out') refZoomCenter(0.8);
+    else if (act === 'fit') refFit();
+    else if (act === 'reset') refResetZoom();
+    else if (act === 'close') closeRefLightbox();
+  });
+  refLightboxStage.addEventListener('wheel', onRefStageWheel, { passive: false });
+  refLightboxStage.addEventListener('pointerdown', onRefStagePointerDown);
+  refLightboxStage.addEventListener('pointermove', onRefStagePointerMove);
+  refLightboxStage.addEventListener('pointerup', onRefStagePointerUp);
+  refLightboxStage.addEventListener('pointercancel', onRefStagePointerUp);
+  refLightboxStage.addEventListener('dblclick', onRefStageDblClick);
+  window.addEventListener('resize', () => { if (refView.open) refFit(); });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1750,6 +1976,8 @@ window.__elecSim = {
   getState: () => ({
     mode: state.mode, taskId: state.taskId, selectedColor: state.selectedColor,
     showRef: state.showRef, sideTab: state.sideTab,
+    refSchematic: (getRefSchematic(state.taskId) || {}).id || null,
+    lightboxOpen: refView.open,
     layoutId: currentTask().layout.id,
     board: { width: BOARD.width, height: BOARD.height },
     componentCount: currentLayout().components.length,

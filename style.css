@@ -229,10 +229,10 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   /* 底部预留 54px：页脚约 36px + 布局下内边距 12px + 余量，避免滚到页面最底部时侧栏被容器底边顶进吸顶栏 */
   max-height: calc(100vh - var(--top-shell-h) - 68px);
 }
-.side-tabs { display: grid; grid-template-columns: repeat(4, 1fr); background: #f5f8fa; border-bottom: 1px solid var(--line); padding: 6px 6px 0; gap: 2px; }
+.side-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.3fr) minmax(0, 1fr); background: #f5f8fa; border-bottom: 1px solid var(--line); padding: 6px 6px 0; gap: 2px; }
 .side-tab {
   position: relative; border: 0; background: transparent; cursor: pointer;
-  padding: 9px 4px 10px; border-radius: 9px 9px 0 0;
+  padding: 9px 2px 10px; border-radius: 9px 9px 0 0;
   font-size: 12px; font-weight: 700; color: var(--muted); white-space: nowrap;
   transition: color .14s, background .14s;
 }
@@ -240,8 +240,8 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .side-tab[aria-selected="true"] { color: var(--accent-strong); background: #fff; box-shadow: 0 -2px 0 var(--accent) inset, 0 -1px 6px rgba(17, 34, 51, .04); }
 .tab-count {
   display: inline-flex; align-items: center; justify-content: center;
-  min-width: 17px; height: 17px; padding: 0 4px; margin-left: 2px;
-  border-radius: 9px; background: #e8edf2; color: #57687a; font-family: var(--mono); font-size: 10px; font-weight: 700;
+  min-width: 16px; height: 16px; padding: 0 3px; margin-left: 1px;
+  border-radius: 8px; background: #e8edf2; color: #57687a; font-family: var(--mono); font-size: 9.5px; font-weight: 700;
   vertical-align: 1px;
 }
 .side-tab[aria-selected="true"] .tab-count { background: var(--accent-soft); color: var(--accent-strong); }
@@ -541,6 +541,79 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .modal-body code { font-family: var(--mono); background: #f0f4f8; padding: 1px 5px; border-radius: 5px; font-size: 12px; color: #2b3e52; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 
+/* ---------------- 参考图纸（电子版参考原理图） ---------------- */
+.ref-card {
+  display: block; width: 100%; padding: 0; margin: 0 0 10px; border: 1px solid var(--line-strong); border-radius: 12px;
+  background: #fff; cursor: zoom-in; overflow: hidden; text-align: center; font-family: inherit; color: inherit;
+  box-shadow: 0 1px 2px rgba(16, 32, 48, .05), 0 6px 18px rgba(16, 32, 48, .07);
+  transition: border-color .14s, box-shadow .14s, transform .14s;
+}
+.ref-card:hover { border-color: var(--accent); box-shadow: 0 2px 4px rgba(22, 104, 227, .12), 0 10px 26px rgba(16, 32, 48, .12); transform: translateY(-1px); }
+.ref-card:focus-visible { outline: 3px solid rgba(22, 104, 227, .35); outline-offset: 2px; }
+.ref-card svg { display: block; width: 100%; height: auto; pointer-events: none; }
+.ref-card-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 11px; border-top: 1px solid var(--line); background: var(--panel-soft);
+  font-size: 12px; font-weight: 700; color: var(--accent-strong);
+}
+.ref-card-hint { font-size: 11px; font-weight: 600; color: var(--muted-2); white-space: nowrap; }
+.ref-tip { margin: 0 0 2px; font-size: 12px; line-height: 1.65; color: var(--muted); }
+.ref-points { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 7px; }
+.ref-points li { position: relative; padding-left: 15px; font-size: 12.5px; line-height: 1.68; color: var(--ink-2); }
+.ref-points li::before { content: ""; position: absolute; left: 2px; top: .62em; width: 6px; height: 6px; border-radius: 50%; background: var(--teal); }
+.ref-exam-note {
+  margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; border: 1px dashed var(--amber); background: var(--amber-soft);
+  font-size: 12.5px; line-height: 1.65; color: #7a4d00;
+}
+.ref-exam-note strong { display: block; margin-bottom: 2px; color: #8a5600; }
+
+.ref-lightbox {
+  position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center;
+  padding: 18px; background: rgba(11, 21, 33, .62); backdrop-filter: blur(5px);
+  animation: fadeIn .15s ease;
+}
+.ref-lightbox-card {
+  width: min(1500px, 100%); height: min(94vh, 1100px); display: flex; flex-direction: column; overflow: hidden;
+  background: #fff; border-radius: 18px; border: 1px solid rgba(255, 255, 255, .6); box-shadow: var(--shadow-lg);
+  animation: modalIn .2s cubic-bezier(.2, .8, .2, 1);
+}
+.ref-lightbox-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: 0 0 auto;
+  padding: 10px 14px 10px 18px; border-bottom: 1px solid var(--line); background: #fff;
+}
+.ref-lightbox-title-wrap { min-width: 0; }
+.ref-lightbox-kicker { display: block; font-size: 11px; font-weight: 800; letter-spacing: .06em; color: var(--teal-strong); }
+.ref-lightbox-head h2 { margin: 2px 0 0; font-size: 16px; font-weight: 800; color: #122131; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ref-lightbox-tools { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.ref-tool {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 32px; padding: 0 8px;
+  border: 1px solid var(--line-strong); border-radius: 9px; background: #fff; color: var(--ink-2);
+  font-family: var(--font); font-size: 12.5px; font-weight: 700; line-height: 1; cursor: pointer;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.ref-tool:hover { background: var(--panel-soft); border-color: var(--accent); color: var(--accent-strong); }
+.ref-tool:focus-visible { outline: 3px solid rgba(22, 104, 227, .35); outline-offset: 1px; }
+.ref-tool-text { padding: 0 10px; }
+.ref-tool-close { font-size: 18px; font-weight: 600; border-color: transparent; background: var(--panel-tint); color: var(--muted); margin-left: 4px; }
+.ref-tool-close:hover { background: var(--red-soft); border-color: var(--red-soft); color: var(--red-strong); }
+.ref-zoom-label { min-width: 48px; text-align: center; font-family: var(--mono); font-size: 12.5px; font-weight: 700; color: var(--ink-2); }
+.ref-tool-sep { width: 1px; height: 18px; background: var(--line); margin: 0 3px; }
+.ref-lightbox-stage {
+  position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; cursor: grab; outline: none;
+  background-color: #eef2f6;
+  background-image: radial-gradient(rgba(23, 34, 46, .1) 1px, transparent 1px);
+  background-size: 18px 18px;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.ref-lightbox-stage:focus-visible { box-shadow: inset 0 0 0 3px rgba(22, 104, 227, .35); }
+.ref-lightbox-stage.is-dragging { cursor: grabbing; }
+.ref-lightbox-canvas {
+  position: absolute; left: 0; top: 0; transform-origin: 0 0; background: #fff;
+  box-shadow: 0 6px 24px rgba(16, 32, 48, .18); will-change: transform; border-radius: 2px; overflow: hidden;
+}
+.ref-lightbox-canvas svg { display: block; width: 100%; height: 100%; pointer-events: none; }
+.ref-lightbox-foot { flex: 0 0 auto; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--panel-soft); text-align: center; font-size: 11.5px; color: var(--muted); letter-spacing: .02em; }
+
 .page-foot { padding: 2px 18px 16px; text-align: center; font-size: 11px; color: #8593a3; line-height: 1.6; }
 
 /* ---------------- 动画 ---------------- */
@@ -613,6 +686,26 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   .metric-grid { grid-template-columns: 1fr 1fr; }
   .toast-stack { top: calc(var(--top-shell-h) + 8px); padding: 0 10px; align-items: stretch; }
   .toast { max-width: none; }
+}
+
+@media (max-width: 720px) {
+  .ref-lightbox { padding: 8px; }
+  .ref-lightbox-card { height: 96vh; }
+  .ref-lightbox-kicker { display: none; }
+  .ref-lightbox-head { padding: 8px 10px 8px 12px; gap: 8px; }
+  .ref-lightbox-head h2 { font-size: 14px; }
+  .ref-lightbox-tools { gap: 4px; }
+  .ref-tool { min-width: 30px; height: 30px; padding: 0 6px; }
+  .ref-tool-text { padding: 0 8px; }
+  .ref-tool-sep { display: none; }
+  .ref-zoom-label { min-width: 40px; font-size: 12px; }
+}
+@media (max-width: 560px) {
+  .ref-lightbox { padding: 0; }
+  .ref-lightbox-card { width: 100%; height: 100%; border-radius: 0; border: 0; }
+  .ref-card-foot { padding: 7px 9px; }
+  .ref-card-hint { display: none; }
+  .ref-lightbox-foot { padding: 7px 10px; font-size: 11px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

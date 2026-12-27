@@ -119,12 +119,14 @@
         <button type="button" class="side-tab" data-tab="diag" role="tab" aria-selected="false">实时诊断</button>
         <button type="button" class="side-tab" data-tab="check" role="tab" aria-selected="false">检查结果</button>
         <button type="button" class="side-tab" data-tab="wires" role="tab" aria-selected="false">导线清单 <span class="tab-count" id="wires-count">0</span></button>
+        <button type="button" class="side-tab" data-tab="ref" role="tab" aria-selected="false">参考图纸</button>
       </div>
       <div class="side-body" id="side-body">
         <section class="side-panel" id="panel-task" role="tabpanel"></section>
         <section class="side-panel" id="panel-diag" role="tabpanel" hidden></section>
         <section class="side-panel" id="panel-check" role="tabpanel" hidden></section>
         <section class="side-panel" id="panel-wires" role="tabpanel" hidden></section>
+        <section class="side-panel" id="panel-ref" role="tabpanel" hidden></section>
       </div>
     </aside>
   </main>
@@ -146,6 +148,30 @@
         <button type="button" class="btn btn-ghost" id="modal-cancel">取消</button>
         <button type="button" class="btn btn-primary" id="modal-confirm">确认</button>
       </div>
+    </div>
+  </div>
+
+  <div id="ref-lightbox" class="ref-lightbox" role="dialog" aria-modal="true" aria-labelledby="ref-lightbox-title" hidden>
+    <div class="ref-lightbox-card">
+      <div class="ref-lightbox-head">
+        <div class="ref-lightbox-title-wrap">
+          <span class="ref-lightbox-kicker">电子版参考原理图</span>
+          <h2 id="ref-lightbox-title">参考图纸</h2>
+        </div>
+        <div class="ref-lightbox-tools">
+          <button type="button" class="ref-tool" data-ref-zoom="out" aria-label="缩小" title="缩小（−）">−</button>
+          <span class="ref-zoom-label" id="ref-zoom-label" aria-live="polite">100%</span>
+          <button type="button" class="ref-tool" data-ref-zoom="in" aria-label="放大" title="放大（+）">＋</button>
+          <span class="ref-tool-sep" aria-hidden="true"></span>
+          <button type="button" class="ref-tool ref-tool-text" data-ref-zoom="fit" title="适应窗口">适应</button>
+          <button type="button" class="ref-tool ref-tool-text" data-ref-zoom="reset" title="原始大小 100%">100%</button>
+          <button type="button" class="ref-tool ref-tool-close" data-ref-zoom="close" aria-label="关闭" title="关闭（Esc）">×</button>
+        </div>
+      </div>
+      <div class="ref-lightbox-stage" id="ref-lightbox-stage" tabindex="-1">
+        <div class="ref-lightbox-canvas" id="ref-lightbox-canvas"></div>
+      </div>
+      <div class="ref-lightbox-foot">滚轮缩放 · 按住拖动平移 · 双击放大 / 还原 · Esc 关闭</div>
     </div>
   </div>
 </div>
