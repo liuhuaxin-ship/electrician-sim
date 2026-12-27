@@ -131,10 +131,10 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 }
 .task-tab:hover { border-color: #bfcbd9; box-shadow: var(--shadow-sm); }
 .task-num {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 25px; height: 25px; border-radius: 8px;
-  background: #eef2f6; color: var(--muted); font-size: 12px; font-weight: 800;
-  font-family: var(--mono);
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  min-width: 25px; height: 25px; padding: 0 6px; border-radius: 8px;
+  background: #eef2f6; color: var(--muted); font-size: 11px; font-weight: 800;
+  font-family: var(--mono); white-space: nowrap;
 }
 .task-tab .task-name { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.25; }
 .task-tab .task-name small { font-size: 10px; font-weight: 600; color: var(--muted); letter-spacing: .02em; }
@@ -202,8 +202,8 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 #layer-wires { pointer-events: none; }
 #layer-wires .wire { pointer-events: none; }
 #layer-hits .terminal-hit-top { pointer-events: all; cursor: crosshair; }
-#layer-components .breaker, #layer-components .pushbutton, #layer-components .fr-stop, #layer-components .fr-reset { pointer-events: all; }
-.breaker, .pushbutton, .fr-stop, .fr-reset { cursor: pointer; }
+#layer-components .breaker, #layer-components .pushbutton, #layer-components .fr-stop, #layer-components .fr-reset, #layer-components .switch-toggle { pointer-events: all; }
+.breaker, .pushbutton, .fr-stop, .fr-reset, .switch-toggle { cursor: pointer; }
 #layer-components [tabindex]:focus-visible { outline: none; filter: drop-shadow(0 0 5px rgba(22, 104, 227, .75)); }
 
 .statusbar {
@@ -396,6 +396,30 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .lamp[data-lit="true"] .lamp-glow { opacity: 1; filter: url(#lampGlow); }
 .lamp[data-lit="true"] .lamp-lens { filter: brightness(1.12) saturate(1.15); }
 .lamp[data-lit="true"] .lamp-gloss { opacity: .7; }
+
+/* 开关（K31-02：S3 单控通断、S1/S2 双控位置） */
+.switch-toggle .switch-lever { transition: transform .16s cubic-bezier(.22, .8, .26, 1); transform-box: fill-box; transform-origin: center; }
+.switch-toggle[data-closed="false"] .switch-lever { transform: translateY(5px) rotate(-14deg); }
+.switch-toggle[data-switch="S1"][data-position="2"] .switch-lever, .switch-toggle[data-switch="S2"][data-position="2"] .switch-lever { transform: translateY(5px) rotate(-14deg); }
+.switch-toggle .switch-led, .switch-toggle .switch-pos-text { transition: fill .16s, filter .16s; }
+.switch-toggle .switch-led { fill: #51c97a; filter: drop-shadow(0 0 2px rgba(81, 201, 122, .7)); }
+.switch-toggle[data-closed="false"] .switch-led { fill: #e2574c; filter: drop-shadow(0 0 2px rgba(226, 87, 76, .7)); }
+.switch-toggle[data-switch="S1"][data-position="2"] .switch-led, .switch-toggle[data-switch="S2"][data-position="2"] .switch-led { fill: #f0b020; filter: drop-shadow(0 0 2px rgba(240, 176, 32, .75)); }
+.switch-toggle .switch-pos-text { fill: #1c6b3a; }
+.switch-toggle[data-closed="false"] .switch-pos-text { fill: #b43731; }
+.switch-toggle[data-switch="S1"][data-position="2"] .switch-pos-text, .switch-toggle[data-switch="S2"][data-position="2"] .switch-pos-text { fill: #9a6a00; }
+
+/* 负载：日光灯管 TUBE / 镇流器 BALLAST / 插座 XS / 电涌保护器 SPD */
+.tube .tube-glow, .tube .tube-core { transition: fill .2s ease, stroke .2s ease, filter .2s ease, opacity .2s ease; }
+.tube[data-lit="true"] .tube-glow { fill: #f2fbff; stroke: #6fc0ff; filter: drop-shadow(0 0 7px rgba(120, 195, 255, .95)); }
+.tube[data-lit="true"] .tube-core { fill: #ffffff; opacity: 1; filter: drop-shadow(0 0 4px rgba(255, 255, 255, .9)); }
+.ballast .ballast-led { transition: fill .18s, filter .18s; }
+.ballast[data-live="true"] .ballast-led { fill: #38d67c; filter: drop-shadow(0 0 3px rgba(56, 214, 124, .9)); }
+.socket .socket-glow { transition: opacity .2s ease, filter .2s ease, stroke .2s ease; }
+.socket[data-live="true"] .socket-glow { opacity: .9; stroke: #ffbf2e; filter: drop-shadow(0 0 6px rgba(255, 190, 60, .85)); }
+.socket[data-live="true"][data-pe-ok="false"] .socket-glow { stroke: #ff7a3d; }
+.spd .spd-led { transition: fill .18s, filter .18s; }
+.spd[data-live="true"] .spd-led { fill: #38d67c; filter: drop-shadow(0 0 3px rgba(56, 214, 124, .9)); }
 
 /* 电流表：指针按读数偏转；读数亮起表示 TA 二次侧闭合且有电流；考场模式隐藏数字读数 */
 .ammeter .meter-needle { transition: transform .45s cubic-bezier(.22, .8, .26, 1); }

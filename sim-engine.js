@@ -1,10 +1,27 @@
-// sim-engine.js — 基于图连通性 / 并查集的低压电工电路仿真引擎（纯函数核心，无 DOM 依赖）
-import { TERMINALS, TERMINAL_LIST, WIRE_COLOR_BY_KEY } from './components.js';
+// sim-engine.js — 基于图连通性 / 并查集的电工电路仿真引擎（纯函数核心，无 DOM 依赖）
+// 多科目：所有函数都接受「布局上下文 ctx」（端子表、电源映射）；缺省为 K31-04（components.js 默认导出）。
+import { TERMINALS, TERMINAL_LIST } from './components.js';
 
 export const MAX_ITER = 12;
 export const SOURCE_TERMINALS = ['PWR:L1', 'PWR:L2', 'PWR:L3', 'PWR:N', 'PWR:PE'];
 export const PHASE_TERMINALS = { 'PWR:L1': 'L1', 'PWR:L2': 'L2', 'PWR:L3': 'L3' };
 export const LIVE_SOURCES = ['L1', 'L2', 'L3', 'N'];
+export const BREAKER_IDS = ['QF1', 'QF2', 'QF3', 'QF4', 'QF5'];
+
+/** 默认上下文：K31-04（与 components.js 默认导出一致） */
+export const DEFAULT_CTX = Object.freeze({
+  id: 'k31-04', kind: 'motor',
+  terminals: TERMINALS, terminalList: TERMINAL_LIST,
+  sourceKinds: Object.freeze({ 'PWR:L1': 'L1', 'PWR:L2': 'L2', 'PWR:L3': 'L3', 'PWR:PE': 'PE' }),
+});
+
+/** 把 layout / { layout } / 空值 统一解析为上下文 */
+export function resolveCtx(input) {
+  if (!input) return DEFAULT_CTX;
+  if (input.terminals && input.terminalList && input.sourceKinds) return input;
+  if (input.layout && input.layout.terminals) return input.layout;
+  return DEFAULT_CTX;
+}
 
 /* ------------------------------------------------------------------ */
 /* 并查集                                                              */
@@ -49,118 +66,149 @@ export class DSU {
 /* ------------------------------------------------------------------ */
 export function createDefaultDevices(closed = false) {
   return {
-    QF1: { closed: !!closed },
-    QF2: { closed: !!closed },
+    QF1: { closed: !!closed }, QF2: { closed: !!closed }, QF3: { closed: !!closed },
+    QF4: { closed: !!closed }, QF5: { closed: !!closed },
     KM1: { energized: false },
     KM2: { energized: false },
     FR: { tripped: false, setting: 2.5 },
     SB1: { pressed: false }, SB2: { pressed: false }, SB3: { pressed: false },
+    S1: { pos: 1 }, S2: { pos: 1 }, S3: { closed: true },
   };
 }
 
 export function normalizeDevices(devices = {}) {
   const d = createDefaultDevices(false);
-  d.QF1.closed = !!(devices.QF1 && devices.QF1.closed);
-  d.QF2.closed = !!(devices.QF2 && devices.QF2.closed);
+  for (const qf of BREAKER_IDS) d[qf].closed = !!(devices[qf] && devices[qf].closed);
   d.KM1.energized = !!(devices.KM1 && devices.KM1.energized);
   d.KM2.energized = !!(devices.KM2 && devices.KM2.energized);
   d.FR.tripped = !!(devices.FR && devices.FR.tripped);
   d.FR.setting = devices.FR && Number.isFinite(Number(devices.FR.setting)) ? Number(devices.FR.setting) : 2.5;
-  for (const sb of ['SB1', 'SB2', 'SB3']) d[sb].pressed = !!(devices[sb] && devices[sb].pressed);
+  // opening：复合按钮松开瞬间的“先断常开、后合常闭”过渡态（常闭尚未闭合）
+  for (const sb of ['SB1', 'SB2', 'SB3']) { d[sb].pressed = !!(devices[sb] && devices[sb].pressed); d[sb].opening = !!(devices[sb] && devices[sb].opening); }
+  for (const sw of ['S1', 'S2']) d[sw].pos = Number(devices[sw] && devices[sw].pos) === 2 ? 2 : 1;
+  // S3 未显式给出时默认闭合（与 createDefaultDevices 一致）
+  d.S3.closed = devices.S3 && typeof devices.S3.closed === 'boolean' ? devices.S3.closed : true;
   return d;
+}
+
+export function snapshotDevices(devices) {
+  const d = normalizeDevices(devices);
+  const out = {};
+  for (const qf of BREAKER_IDS) out[qf] = { closed: d[qf].closed };
+  out.KM1 = { energized: d.KM1.energized }; out.KM2 = { energized: d.KM2.energized };
+  out.FR = { tripped: d.FR.tripped, setting: d.FR.setting };
+  for (const sb of ['SB1', 'SB2', 'SB3']) out[sb] = { pressed: d[sb].pressed, opening: d[sb].opening };
+  out.S1 = { pos: d.S1.pos }; out.S2 = { pos: d.S2.pos }; out.S3 = { closed: d.S3.closed };
+  return out;
 }
 
 /**
  * 动态内部连接。返回 [{ a, b, kind:'passive', label }]。
  * km 参数允许引擎在迭代中传入“下一拍”的接触器状态，而不改动 devices。
+ * ctx 决定端子表（缺省 K31-04）。
  */
-export function getPassiveLinks(devices, kmOverride = null) {
+export function getPassiveLinks(devices, kmOverride = null, ctxInput = null) {
+  const ctx = resolveCtx(ctxInput);
+  const T = ctx.terminals;
   const d = normalizeDevices(devices);
   const km = kmOverride || { KM1: d.KM1.energized, KM2: d.KM2.energized };
   const links = [];
-  const has = (id) => !!TERMINALS[id];
+  const has = (id) => !!T[id];
   const add = (a, b, label) => { if (has(a) && has(b)) links.push({ a, b, kind: 'passive', label }); };
 
-  if (d.QF1.closed) {
-    add('QF1:L1', 'QF1:T1', 'QF1 第1极合闸');
-    add('QF1:L2', 'QF1:T2', 'QF1 第2极合闸');
-    add('QF1:L3', 'QF1:T3', 'QF1 第3极合闸');
-  }
-  if (d.QF2.closed) {
-    add('QF2:L', 'QF2:T1', 'QF2 L极合闸');
-    add('QF2:N', 'QF2:T2', 'QF2 N极合闸');
+  // 断路器 / 漏电保护器：3P（L1..L3 / T1..T3）、2P（L/N / T1/T2）、1P（L / T1）
+  for (const qf of BREAKER_IDS) {
+    if (!d[qf].closed) continue;
+    if (has(qf + ':L1')) {
+      for (let i = 1; i <= 3; i++) add(qf + ':L' + i, qf + ':T' + i, qf + ' 第' + i + '极合闸');
+    } else if (has(qf + ':L') && has(qf + ':T1')) {
+      add(qf + ':L', qf + ':T1', qf + ' L极合闸');
+      add(qf + ':N', qf + ':T2', qf + ' N极合闸');
+    }
   }
 
   // 熔断器：熔体完好时进线端与出线端直通（FU1 三相 1-2/3-4/5-6，FU2 两相 1-2/3-4）
   for (const [id, pairs] of [['FU1', [['1', '2'], ['3', '4'], ['5', '6']]], ['FU2', [['1', '2'], ['3', '4']]]]) {
-    for (const [a, b] of pairs) add(`${id}:${a}`, `${id}:${b}`, `${id} 熔断器 ${a}-${b} 导通`);
+    for (const [a, b] of pairs) add(id + ':' + a, id + ':' + b, id + ' 熔断器 ' + a + '-' + b + ' 导通');
   }
 
   // 电流互感器一次侧：P1-P2 为穿芯导体，与主回路串联直通
-  for (let i = 1; i <= 3; i++) add(`TA${i}:P1`, `TA${i}:P2`, `TA${i} 一次侧 P1-P2 导通`);
+  for (let i = 1; i <= 3; i++) add('TA' + i + ':P1', 'TA' + i + ':P2', 'TA' + i + ' 一次侧 P1-P2 导通');
 
   // 热继电器：主回路三极始终导通（热元件），控制触点随脱扣状态切换
-  add('FR:L1', 'FR:T1', 'FR 主回路 L1-T1');
-  add('FR:L2', 'FR:T2', 'FR 主回路 L2-T2');
-  add('FR:L3', 'FR:T3', 'FR 主回路 L3-T3');
+  for (let i = 1; i <= 3; i++) add('FR:L' + i, 'FR:T' + i, 'FR 主回路 L' + i + '-T' + i);
   if (!d.FR.tripped) add('FR:95', 'FR:96', 'FR 95-96 常闭闭合');
   else add('FR:97', 'FR:98', 'FR 97-98 脱扣后闭合');
 
-  // 按钮触点：由端口存在性决定常开/常闭（K31-04：SB1 常开 3-4，SB2 常闭 1-2）
-  if (has('SB1:1') && has('SB1:2')) {
-    if (!d.SB1.pressed) add('SB1:1', 'SB1:2', 'SB1 停止按钮常闭闭合');
-  } else if (has('SB1:3') && has('SB1:4')) {
-    if (d.SB1.pressed) add('SB1:3', 'SB1:4', 'SB1 启动按钮按下闭合');
+  // 按钮触点：由端口存在性决定常开/常闭（同一按钮可同时带 1-2 常闭与 3-4 常开）
+  const sbLabels = { SB1: 'SB1', SB2: 'SB2', SB3: 'SB3' };
+  for (const sb of ['SB1', 'SB2', 'SB3']) {
+    // opening：复合按钮松开过渡态 → 常开已断开、常闭尚未闭合（保证点动按钮松开即释放）
+    const ncOpen = d[sb].pressed || d[sb].opening;
+    const noClosed = d[sb].pressed && !d[sb].opening;
+    if (has(sb + ':1') && has(sb + ':2') && !ncOpen) add(sb + ':1', sb + ':2', sbLabels[sb] + ' 常闭 1-2 闭合');
+    if (has(sb + ':3') && has(sb + ':4') && noClosed) add(sb + ':3', sb + ':4', sbLabels[sb] + ' 常开 3-4 按下闭合');
   }
-  if (has('SB2:1') && has('SB2:2')) {
-    if (!d.SB2.pressed) add('SB2:1', 'SB2:2', 'SB2 停止按钮常闭闭合');
-  } else if (has('SB2:3') && has('SB2:4')) {
-    if (d.SB2.pressed) add('SB2:3', 'SB2:4', 'SB2 启动按钮按下闭合');
-  }
-  if (has('SB3:3') && has('SB3:4') && d.SB3.pressed) add('SB3:3', 'SB3:4', 'SB3 反转按钮按下闭合');
 
   // 接触器：吸合→主触点与 NO 闭合、NC 断开；释放→仅 NC 闭合。
-  // 注意：未吸合时主触点、未按下时按钮触点“断开”，因此不加入导通边。
   for (const id of ['KM1', 'KM2']) {
-    if (!has(`${id}:L1`) || !has(`${id}:A1`)) continue;
+    if (!has(id + ':A1')) continue;
     const on = !!km[id];
     if (on) {
-      for (let i = 1; i <= 3; i++) add(`${id}:L${i}`, `${id}:T${i}`, `${id} 主触点闭合`);
-      add(`${id}:13`, `${id}:14`, `${id} 13NO-14NO 吸合闭合`);
+      if (has(id + ':L1')) for (let i = 1; i <= 3; i++) add(id + ':L' + i, id + ':T' + i, id + ' 主触点闭合');
+      add(id + ':13', id + ':14', id + ' 13NO-14NO 吸合闭合');
     } else {
-      add(`${id}:21`, `${id}:22`, `${id} 21NC-22NC 常闭闭合`);
+      add(id + ':21', id + ':22', id + ' 21NC-22NC 常闭闭合');
     }
+  }
+
+  // 单相电能表：1-2（L 进/出）、3-4（N 进/出）为内部直通导体
+  add('KWH:1', 'KWH:2', 'KWH 电流线圈 1-2 导通');
+  add('KWH:3', 'KWH:4', 'KWH 电压线圈 3-4 导通');
+
+  // 镇流器：电感线圈 L-T1 与 N-T2 内部直通（L-N 之间仍是负载，不直通），
+  // 灯管 T1/T2 经两根锡焊线接到镇流器 T1/T2 后才能取得 L/N 电位差而点亮
+  add('BALLAST:L', 'BALLAST:T1', '镇流器线圈 L-T1 导通');
+  add('BALLAST:N', 'BALLAST:T2', '镇流器 N-T2 导通');
+
+  // 单控开关 S3：闭合 1-2 导通
+  if (d.S3.closed) add('S3:1', 'S3:2', 'S3 单控开关闭合');
+  // 双控开关 S1/S2：pos=1 → COM-L1，pos=2 → COM-L2
+  for (const sw of ['S1', 'S2']) {
+    const target = d[sw].pos === 2 ? 'L2' : 'L1';
+    add(sw + ':COM', sw + ':' + target, sw + ' 双控开关 COM-' + target);
   }
   return links;
 }
 
-/** 静态验收/未吸合态内部连接：QF 强制闭合、FR 复位、按钮松开、KM 均未吸合 */
-export function getStaticLinks() {
-  return getPassiveLinks(createDefaultDevices(true), { KM1: false, KM2: false });
+/** 静态验收/未吸合态内部连接：断路器强制闭合、FR 复位、按钮松开、KM 均未吸合 */
+export function getStaticLinks(ctxInput = null) {
+  return getPassiveLinks(createDefaultDevices(true), { KM1: false, KM2: false }, ctxInput);
 }
 
 /* ------------------------------------------------------------------ */
 /* 图构建                                                              */
 /* ------------------------------------------------------------------ */
-function normalizeWires(wires) {
-  return (wires || []).filter(w => w && TERMINALS[w.from] && TERMINALS[w.to] && w.from !== w.to);
+function normalizeWires(wires, ctx = DEFAULT_CTX) {
+  const T = ctx.terminals;
+  return (wires || []).filter(w => w && T[w.from] && T[w.to] && w.from !== w.to);
 }
 
-function buildGraph(wires, links) {
-  const dsu = new DSU(TERMINAL_LIST.map(t => t.id));
-  for (const w of normalizeWires(wires)) dsu.union(w.from, w.to);
+function buildGraph(wires, links, ctx = DEFAULT_CTX) {
+  const dsu = new DSU(ctx.terminalList.map(t => t.id));
+  for (const w of normalizeWires(wires, ctx)) dsu.union(w.from, w.to);
   for (const l of links) dsu.union(l.a, l.b);
   // 源映射：root -> Set(source kinds)
   const rootSources = new Map();
   const rootSourceTerms = new Map();
-  for (const sid of SOURCE_TERMINALS) {
-    const kind = TERMINALS[sid]?.port; // L1/L2/L3/N/PE
+  for (const [sid, kind] of Object.entries(ctx.sourceKinds || {})) {
+    if (!ctx.terminals[sid]) continue;
     const r = dsu.find(sid);
     if (!rootSources.has(r)) { rootSources.set(r, new Set()); rootSourceTerms.set(r, []); }
     rootSources.get(r).add(kind);
     rootSourceTerms.get(r).push(sid);
   }
-  return { dsu, rootSources, rootSourceTerms };
+  return { dsu, rootSources, rootSourceTerms, ctx };
 }
 
 function sourcesOf(graph, terminalId) {
@@ -189,18 +237,19 @@ function isShortGroup(srcs) {
 }
 
 /** 在给定器件状态下是否仍存在短路（用于判断断开哪一只断路器可以清除故障） */
-function hasShortWith(wires, devices, km) {
-  const graph = buildGraph(normalizeWires(wires), getPassiveLinks(devices, km));
+function hasShortWith(wires, devices, km, ctx) {
+  const graph = buildGraph(normalizeWires(wires, ctx), getPassiveLinks(devices, km, ctx), ctx);
   for (const srcs of graph.rootSources.values()) if (isShortGroup(srcs)) return true;
   return false;
 }
 
-function detectShorts(wires, links, graph, ctx = {}) {
+function detectShorts(wires, links, graph, info = {}) {
+  const lctx = info.layoutCtx || DEFAULT_CTX;
   const groups = graph.dsu.groups();
-  const validWires = normalizeWires(wires);
+  const validWires = normalizeWires(wires, lctx);
   const wireById = new Map(validWires.map(w => [w.id, w]));
   const pairKey = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
-  const refPairs = new Set((ctx.referenceWires || []).map(w => pairKey(w.from, w.to)));
+  const refPairs = new Set((info.referenceWires || []).map(w => pairKey(w.from, w.to)));
   const shorts = [];
   for (const [root, members] of groups) {
     const srcs = graph.rootSources.get(root);
@@ -221,15 +270,14 @@ function detectShorts(wires, links, graph, ctx = {}) {
     if (phases.length >= 1 && hasN) kinds.push('相-零短路');
     if (phases.length >= 1 && hasPE) kinds.push('相-保护线短路');
 
-    // 跳闸目标：通过“断开 QF2 能否清障 / 断开 QF1 能否清障”决定。
-    // 仅 QF2 能清障（故障只在 QF2 负载侧）→ 跳 QF2；其余（包括电源排直接短接）→ 跳 QF1。
+    // 跳闸目标：按 QF5→QF4→QF3→QF2→QF1 顺序，选第一只“单独断开即可清障”的闭合断路器；否则 QF1。
     let trip = 'QF1';
-    if (ctx.devices) {
-      const dQf2 = normalizeDevices(ctx.devices); dQf2.QF2.closed = false;
-      const dQf1 = normalizeDevices(ctx.devices); dQf1.QF1.closed = false;
-      const clearsByQf2 = ctx.devices.QF2.closed && !hasShortWith(validWires, dQf2, ctx.km);
-      const clearsByQf1 = ctx.devices.QF1.closed && !hasShortWith(validWires, dQf1, ctx.km);
-      if (clearsByQf2 && !clearsByQf1) trip = 'QF2';
+    if (info.devices) {
+      for (const qf of ['QF5', 'QF4', 'QF3', 'QF2', 'QF1']) {
+        if (!info.devices[qf] || !info.devices[qf].closed) continue;
+        const dTry = normalizeDevices(info.devices); dTry[qf].closed = false;
+        if (!hasShortWith(validWires, dTry, info.km, lctx)) { trip = qf; break; }
+      }
     }
     shorts.push({
       root, sources: [...srcs], sourceTerms, kinds, wireIds, allWireIds, wirePairs,
@@ -246,12 +294,14 @@ function detectShorts(wires, links, graph, ctx = {}) {
 /**
  * @param {object} devices 器件状态
  * @param {Array} wires 导线 [{id, from, to, color}]
- * @param {object} options { maxIter }
+ * @param {object} options { maxIter, layout, referenceWires }
  */
 export function simulate(devicesInput, wires, options = {}) {
+  const ctx = resolveCtx(options.layout || options.ctx);
+  const T = ctx.terminals;
   const maxIter = options.maxIter ?? MAX_ITER;
   const devices = normalizeDevices(devicesInput);
-  const validWires = normalizeWires(wires);
+  const validWires = normalizeWires(wires, ctx);
   let km = { KM1: devices.KM1.energized, KM2: devices.KM2.energized };
   const seen = new Set([stateKey(km)]);
   let iterations = 0, stable = false, oscillation = false;
@@ -260,16 +310,16 @@ export function simulate(devicesInput, wires, options = {}) {
 
   for (let step = 1; step <= maxIter; step++) {
     iterations = step;
-    const links = getPassiveLinks(devices, km);
-    const graph = buildGraph(validWires, links);
-    const shorts = detectShorts(validWires, links, graph, { devices, km, referenceWires: options.referenceWires || null });
+    const links = getPassiveLinks(devices, km, ctx);
+    const graph = buildGraph(validWires, links, ctx);
+    const shorts = detectShorts(validWires, links, graph, { devices, km, referenceWires: options.referenceWires || null, layoutCtx: ctx });
     if (shorts.length) {
       shortInfo = shorts[0];
       allShorts = shorts;
       finalGraph = graph; finalLinks = links;
       break;
     }
-    const coils = evaluateCoils(graph);
+    const coils = evaluateCoils(graph, ctx);
     const next = { KM1: coils.KM1.active, KM2: coils.KM2.active };
     const same = next.KM1 === km.KM1 && next.KM2 === km.KM2;
     finalGraph = graph; finalLinks = links; finalCoils = coils;
@@ -278,37 +328,36 @@ export function simulate(devicesInput, wires, options = {}) {
     if (seen.has(key)) {
       // 出现两拍振荡：采用下一状态再分析一次并标记，不再继续循环
       km = next; oscillation = true;
-      const g2 = buildGraph(validWires, getPassiveLinks(devices, km));
-      finalGraph = g2; finalLinks = getPassiveLinks(devices, km);
-      finalCoils = evaluateCoils(g2);
+      const l2 = getPassiveLinks(devices, km, ctx);
+      const g2 = buildGraph(validWires, l2, ctx);
+      finalGraph = g2; finalLinks = l2;
+      finalCoils = evaluateCoils(g2, ctx);
       break;
     }
     seen.add(key);
     km = next;
   }
 
-  if (shortInfo) return buildShortResult(devices, shortInfo, iterations, maxIter, allShorts);
+  if (shortInfo) return buildShortResult(devices, shortInfo, iterations, maxIter, allShorts, ctx);
 
   const graph = finalGraph;
-  const coils = finalCoils || evaluateCoils(graph);
+  const coils = finalCoils || evaluateCoils(graph, ctx);
   const kmFinal = { KM1: coils.KM1.active, KM2: coils.KM2.active };
-  const lamps = evaluateLamps(graph);
-  const motor = evaluateMotor(graph);
-  const meters = evaluateMeters(graph, motor, kmFinal);
+  const lamps = evaluateLamps(graph, ctx);
+  const motor = evaluateMotor(graph, ctx);
+  const meters = evaluateMeters(graph, motor, kmFinal, ctx);
+  const loads = evaluateLoads(graph, ctx);
   const liveInfo = evaluateLiveWires(validWires, graph);
-  const nodePotentials = buildNodePotentials(graph);
+  const nodePotentials = buildNodePotentials(graph, ctx);
 
   const fr = {
     tripped: devices.FR.tripped,
     setting: devices.FR.setting,
     overload: motor.running && motor.current > devices.FR.setting * 1.25,
   };
-  if (fr.overload) {
-    // 引擎只给出建议：过流时提示由 app 将 FR 置为脱扣
-    fr.suggestTrip = true;
-  }
+  if (fr.overload) fr.suggestTrip = true;
 
-  const messages = buildMessages({ devices, km: kmFinal, coils, lamps, meters, motor, stable, oscillation, iterations, validWires, graph });
+  const messages = buildMessages({ ctx, devices, km: kmFinal, coils, lamps, meters, motor, loads, stable, oscillation, iterations, validWires, graph });
 
   return {
     ok: true,
@@ -318,29 +367,28 @@ export function simulate(devicesInput, wires, options = {}) {
     shortCircuit: false,
     fault: null,
     tripped: [],
-    devices: {
-      QF1: { closed: devices.QF1.closed }, QF2: { closed: devices.QF2.closed },
+    devices: snapshotDevices({
+      ...devices,
       KM1: { energized: kmFinal.KM1 }, KM2: { energized: kmFinal.KM2 },
-      FR: { tripped: devices.FR.tripped, setting: devices.FR.setting },
-      SB1: { pressed: devices.SB1.pressed }, SB2: { pressed: devices.SB2.pressed }, SB3: { pressed: devices.SB3.pressed },
-    },
-    coils, lights: lamps, meters, motor, liveWireIds: liveInfo.liveWireIds, wireSources: liveInfo.wireSources,
+    }),
+    coils, lights: lamps, loads, meters, motor, liveWireIds: liveInfo.liveWireIds, wireSources: liveInfo.wireSources,
     nodePotentials, messages,
   };
 }
 
-function stateKey(km) { return `${km.KM1 ? 1 : 0}${km.KM2 ? 1 : 0}`; }
+function stateKey(km) { return (km.KM1 ? '1' : '0') + (km.KM2 ? '1' : '0'); }
 
-function evaluateCoils(graph) {
+function evaluateCoils(graph, ctx = DEFAULT_CTX) {
+  const T = ctx.terminals;
   const out = {};
   for (const id of ['KM1', 'KM2']) {
-    if (!TERMINALS[`${id}:A1`] || !TERMINALS[`${id}:A2`]) {
+    if (!T[id + ':A1'] || !T[id + ':A2']) {
       out[id] = { active: false, voltage: 0, type: null, aSources: [], bSources: [] };
       continue;
     }
-    const setA = sourcesOf(graph, `${id}:A1`), setB = sourcesOf(graph, `${id}:A2`);
+    const setA = sourcesOf(graph, id + ':A1'), setB = sourcesOf(graph, id + ':A2');
     const v = voltageBetween(setA, setB);
-    const sameRoot = graph.dsu.find(`${id}:A1`) === graph.dsu.find(`${id}:A2`);
+    const sameRoot = graph.dsu.find(id + ':A1') === graph.dsu.find(id + ':A2');
     out[id] = {
       active: !sameRoot && v.voltage > 0,
       voltage: sameRoot ? 0 : v.voltage,
@@ -351,17 +399,63 @@ function evaluateCoils(graph) {
   return out;
 }
 
-function evaluateLamps(graph) {
+function pairLoad(graph, ta, tb) {
+  const setA = sourcesOf(graph, ta), setB = sourcesOf(graph, tb);
+  const v = voltageBetween(setA, setB);
+  const sameRoot = graph.dsu.find(ta) === graph.dsu.find(tb);
+  return { on: !sameRoot && v.voltage > 0, voltage: sameRoot ? 0 : v.voltage, type: sameRoot ? null : v.type };
+}
+
+function evaluateLamps(graph, ctx = DEFAULT_CTX) {
+  const T = ctx.terminals;
   const out = {};
   for (const id of ['HL1', 'HL2']) {
-    if (!TERMINALS[`${id}:X1`] || !TERMINALS[`${id}:X2`]) {
+    if (!T[id + ':X1'] || !T[id + ':X2']) {
       out[id] = { lit: false, voltage: 0, type: null };
       continue;
     }
-    const setA = sourcesOf(graph, `${id}:X1`), setB = sourcesOf(graph, `${id}:X2`);
-    const v = voltageBetween(setA, setB);
-    const sameRoot = graph.dsu.find(`${id}:X1`) === graph.dsu.find(`${id}:X2`);
-    out[id] = { lit: !sameRoot && v.voltage > 0, voltage: sameRoot ? 0 : v.voltage, type: sameRoot ? null : v.type };
+    const r = pairLoad(graph, id + ':X1', id + ':X2');
+    out[id] = { lit: r.on, voltage: r.voltage, type: r.type };
+  }
+  return out;
+}
+
+/**
+ * 通用负载评估（单相照明与配电科目）：
+ * - LAMP：灯泡 L-N 两端有电压且不同根 → 点亮
+ * - BALLAST：镇流器 L-N 两端有电压且不同根 → 得电
+ * - TUBE：日光灯管 T1-T2 两端有电压且不同根（经镇流器与两路锡焊线构成回路）→ 点亮
+ * - XS：三孔插座 L-N 有电压且不同根 → 得电；peOk 表示 PE 端已接地
+ * - SPD：电涌保护器 L-N 有电压且不同根 → 接入监视
+ * - branches：各分支断路器（QF2..QF5）负载侧得电情况
+ */
+function evaluateLoads(graph, ctx = DEFAULT_CTX) {
+  const T = ctx.terminals;
+  const out = { lamp: { lit: false, voltage: 0, type: null }, tube: { lit: false, voltage: 0, type: null }, ballast: { live: false, voltage: 0, type: null }, socket: { live: false, voltage: 0, type: null, peOk: false }, spd: { live: false, voltage: 0, type: null }, branches: {} };
+  if (T['LAMP:L'] && T['LAMP:N']) { const r = pairLoad(graph, 'LAMP:L', 'LAMP:N'); out.lamp = { lit: r.on, voltage: r.voltage, type: r.type }; }
+  if (T['BALLAST:L'] && T['BALLAST:N']) { const r = pairLoad(graph, 'BALLAST:L', 'BALLAST:N'); out.ballast = { live: r.on, voltage: r.voltage, type: r.type }; }
+  if (T['TUBE:T1'] && T['TUBE:T2']) { const r = pairLoad(graph, 'TUBE:T1', 'TUBE:T2'); out.tube = { lit: r.on, voltage: r.voltage, type: r.type }; }
+  if (T['XS:L'] && T['XS:N']) {
+    const r = pairLoad(graph, 'XS:L', 'XS:N');
+    out.socket = { live: r.on, voltage: r.voltage, type: r.type, peOk: T['XS:PE'] ? sourcesOf(graph, 'XS:PE').has('PE') : false };
+  }
+  if (T['SPD:L'] && T['SPD:N']) { const r = pairLoad(graph, 'SPD:L', 'SPD:N'); out.spd = { live: r.on, voltage: r.voltage, type: r.type }; }
+  // 分支断路器负载侧
+  const defs = [
+    ['QF2', ['T1', 'T2'], ['L', 'N']],
+    ['QF3', ['T1', 'T2'], ['L', 'N']],
+    ['QF4', ['T1'], ['L']],
+    ['QF5', ['T1'], ['L']],
+  ];
+  for (const [id, outs, kinds] of defs) {
+    if (!T[id + ':' + outs[0]]) continue;
+    const got = {};
+    outs.forEach((p, i) => {
+      const s = sourcesOf(graph, id + ':' + p);
+      got[kinds[i]] = kinds[i] === 'N' ? s.has('N') : ['L1', 'L2', 'L3'].some(x => s.has(x));
+    });
+    const live = outs.every((p, i) => got[kinds[i]]);
+    out.branches[id] = { live, ...got };
   }
   return out;
 }
@@ -371,31 +465,43 @@ function evaluateLamps(graph) {
  * 且二次侧 S1/S2 经电流表 Ak 的 1、2 端构成闭合回路时才有读数；开路或停机为 0。
  * 电流表线圈是负载，不作为无源导通边参与短路检测。
  */
-function evaluateMeters(graph, motor, km) {
+function evaluateMeters(graph, motor, km, ctx = DEFAULT_CTX) {
+  const T = ctx.terminals;
   const out = { A1: 0, A2: 0, A3: 0 };
   const reading = motor && motor.running ? Math.round((motor.current || 0) * 100) / 100 : 0;
   if (!reading || !km.KM1) return out;
   for (let i = 1; i <= 3; i++) {
-    const ta = `TA${i}`, meter = `A${i}`, phase = `L${i}`;
-    if (!TERMINALS[`${ta}:P1`] || !TERMINALS[`${ta}:S1`] || !TERMINALS[`${meter}:1`] || !TERMINALS[`${meter}:2`]) continue;
-    const primaryLive = sourcesOf(graph, `${ta}:P1`).has(phase) && sourcesOf(graph, `${ta}:P2`).has(phase);
-    const rS1 = graph.dsu.find(`${ta}:S1`), rS2 = graph.dsu.find(`${ta}:S2`);
-    const r1 = graph.dsu.find(`${meter}:1`), r2 = graph.dsu.find(`${meter}:2`);
+    const ta = 'TA' + i, meter = 'A' + i, phase = 'L' + i;
+    if (!T[ta + ':P1'] || !T[ta + ':S1'] || !T[meter + ':1'] || !T[meter + ':2']) continue;
+    const primaryLive = sourcesOf(graph, ta + ':P1').has(phase) && sourcesOf(graph, ta + ':P2').has(phase);
+    const rS1 = graph.dsu.find(ta + ':S1'), rS2 = graph.dsu.find(ta + ':S2');
+    const r1 = graph.dsu.find(meter + ':1'), r2 = graph.dsu.find(meter + ':2');
     const closed = rS1 !== rS2 && ((rS1 === r1 && rS2 === r2) || (rS1 === r2 && rS2 === r1));
     if (primaryLive && closed) out[meter] = reading;
   }
   return out;
 }
 
-function evaluateMotor(graph) {
+function stoppedMotor() {
+  return {
+    running: false, direction: 'stopped', phaseLoss: false, missingPhases: [],
+    phases: { U: null, V: null, W: null },
+    lineVoltages: { U: 0, V: 0, W: 0 }, windingVoltages: { U: 0, V: 0, W: 0 },
+    rpm: 0, current: 0, neutralNote: '星形中性点为虚拟节点，不接地；PE 不参与旋转判据',
+  };
+}
+
+function evaluateMotor(graph, ctx = DEFAULT_CTX) {
+  const T = ctx.terminals;
+  if (!T['M:U'] || !T['M:V'] || !T['M:W']) return stoppedMotor();
   const terminals = ['U', 'V', 'W'];
   const phaseVals = { L1: 1, L2: 2, L3: 3 };
   const assigned = {}; // U -> 'L1' | null
   const missingPhases = [];
   const roots = {};
   for (const t of terminals) {
-    roots[t] = graph.dsu.find(`M:${t}`);
-    const set = sourcesOf(graph, `M:${t}`);
+    roots[t] = graph.dsu.find('M:' + t);
+    const set = sourcesOf(graph, 'M:' + t);
     const phases = ['L1', 'L2', 'L3'].filter(p => set.has(p));
     if (phases.length === 1) assigned[t] = phases[0];
     else { assigned[t] = null; missingPhases.push(t); }
@@ -442,9 +548,9 @@ function evaluateLiveWires(wires, graph) {
   return { liveWireIds, wireSources };
 }
 
-function buildNodePotentials(graph) {
+function buildNodePotentials(graph, ctx = DEFAULT_CTX) {
   const out = {};
-  for (const t of TERMINAL_LIST) {
+  for (const t of ctx.terminalList) {
     const set = graph.rootSources.get(graph.dsu.find(t.id));
     const sources = set ? [...set] : [];
     const phase = ['L1', 'L2', 'L3', 'N', 'PE'].find(p => sources.includes(p)) || null;
@@ -453,50 +559,55 @@ function buildNodePotentials(graph) {
   return out;
 }
 
-function buildShortResult(devices, info, iterations, maxIter, allShorts = []) {
+function buildShortResult(devices, info, iterations, maxIter, allShorts = [], ctx = DEFAULT_CTX) {
+  const T = ctx.terminals;
   const tripped = [...new Set([info, ...allShorts].map(s => s.trip))];
-  if (tripped.includes('QF1') && !tripped.includes('QF2') && info.trip !== 'QF1') tripped.unshift('QF1');
   const sourceNames = info.sources.map(s => ({ L1: 'L1 相线', L2: 'L2 相线', L3: 'L3 相线', N: 'N 中性线', PE: 'PE 保护线' })[s] || s);
   const label = info.kinds.join(' + ');
   let where;
   if (info.wirePairs && info.wirePairs.length) {
-    const shown = info.wirePairs.slice(0, 3).map(w => `${w.from} → ${w.to}`).join('、');
-    where = `导线 ${shown}${info.wirePairs.length > 3 ? ` 等 ${info.wirePairs.length} 根` : ''}`;
+    const shown = info.wirePairs.slice(0, 3).map(w => w.from + ' → ' + w.to).join('、');
+    where = '导线 ' + shown + (info.wirePairs.length > 3 ? ' 等 ' + info.wirePairs.length + ' 根' : '');
   } else {
     where = info.links[0]?.label || '内部连接';
   }
-  const message = `短路跳闸【${label}】：${sourceNames.join(' 与 ')} 经 ${where} 直接连通，回路中没有负载。${info.trip} 已跳闸并弹回 OFF；请删除或改正短接导线后重新合闸。`;
+  const message = '短路跳闸【' + label + '】：' + sourceNames.join(' 与 ') + ' 经 ' + where + ' 直接连通，回路中没有负载。' + info.trip + ' 已跳闸并弹回 OFF；请删除或改正短接导线后重新合闸。';
+  const d = normalizeDevices(devices);
+  for (const qf of tripped) if (d[qf]) d[qf].closed = false;
+  d.KM1.energized = false; d.KM2.energized = false;
   return {
     ok: false, iterations, stable: false, oscillation: false,
     shortCircuit: true,
     fault: {
       kinds: info.kinds, sources: info.sources, sourceTerms: info.sourceTerms,
       wireIds: info.wireIds, allWireIds: info.allWireIds || info.wireIds, wirePairs: info.wirePairs || [], links: info.links, terminals: info.terminals,
-      comps: [...new Set(info.terminals.map(t => TERMINALS[t]?.comp).filter(Boolean))],
+      comps: [...new Set(info.terminals.map(t => (T[t] ? T[t].comp : null)).filter(Boolean))],
       trip: info.trip,
       label,
       message,
     },
     tripped,
-    devices: {
-      QF1: { closed: info.trip === 'QF1' ? false : devices.QF1.closed },
-      QF2: { closed: info.trip === 'QF2' ? false : devices.QF2.closed },
-      KM1: { energized: false }, KM2: { energized: false },
-      FR: { tripped: devices.FR.tripped, setting: devices.FR.setting },
-      SB1: { pressed: devices.SB1.pressed }, SB2: { pressed: devices.SB2.pressed }, SB3: { pressed: devices.SB3.pressed },
-    },
+    devices: snapshotDevices(d),
     coils: { KM1: { active: false, voltage: 0, type: null }, KM2: { active: false, voltage: 0, type: null } },
     lights: { HL1: { lit: false, voltage: 0 }, HL2: { lit: false, voltage: 0 } },
+    loads: { lamp: { lit: false, voltage: 0, type: null }, tube: { lit: false, voltage: 0, type: null }, ballast: { live: false, voltage: 0, type: null }, socket: { live: false, voltage: 0, type: null, peOk: false }, spd: { live: false, voltage: 0, type: null }, branches: {} },
     meters: { A1: 0, A2: 0, A3: 0 },
-    motor: { running: false, direction: 'stopped', phaseLoss: false, missingPhases: [], phases: { U: null, V: null, W: null }, lineVoltages: { U: 0, V: 0, W: 0 }, windingVoltages: { U: 0, V: 0, W: 0 }, rpm: 0, current: 0 },
+    motor: stoppedMotor(),
     liveWireIds: [], wireSources: {}, nodePotentials: {},
     messages: [message],
   };
 }
 
-function buildMessages({ devices, km, coils, lamps, meters, motor, validWires }) {
+function buildMessages({ ctx, devices, km, coils, lamps, meters, motor, loads, validWires }) {
+  if (ctx.id === 'k31-04') return buildMessagesK3104({ devices, km, coils, lamps, meters, motor, validWires });
+  return buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, loads, validWires });
+}
+
+/* —— K31-04 原有文案：保持不变（自检逐条断言） —— */
+function buildMessagesK3104({ devices, km, coils, lamps, meters, motor, validWires }) {
+  const T = TERMINALS;
   const msgs = [];
-  const has = (id) => !!TERMINALS[id];
+  const has = (id) => !!T[id];
   const hasQf2 = has('QF2:L');
 
   if (hasQf2) {
@@ -518,37 +629,111 @@ function buildMessages({ devices, km, coils, lamps, meters, motor, validWires })
   if (has('KM1:A1') && has('KM1:A2')) {
     const c = coils.KM1, on = km.KM1;
     if (on) {
-      msgs.push(`KM1 线圈 A1-A2 形成 ${c.voltage}V（${c.type}）有效回路 → 吸合：主触点闭合，13NO-14NO 闭合自锁，21NC-22NC 断开。`);
+      msgs.push('KM1 线圈 A1-A2 形成 ' + c.voltage + 'V（' + c.type + '）有效回路 → 吸合：主触点闭合，13NO-14NO 闭合自锁，21NC-22NC 断开。');
     } else if (c.aSources.length || c.bSources.length) {
-      msgs.push(`KM1 线圈尚未得电：A1 侧 [${c.aSources.join(',') || '无电源'}]，A2 侧 [${c.bSources.join(',') || '无电源'}]；需按下启动按钮 SB1（或经 13NO-14NO 自锁）使 A1 得 L1、A2 经 FU2:4 得 L2，形成 380V 回路。`);
+      msgs.push('KM1 线圈尚未得电：A1 侧 [' + (c.aSources.join(',') || '无电源') + ']，A2 侧 [' + (c.bSources.join(',') || '无电源') + ']；需按下启动按钮 SB1（或经 13NO-14NO 自锁）使 A1 得 L1、A2 经 FU2:4 得 L2，形成 380V 回路。');
     } else {
       msgs.push('KM1 线圈 A1/A2 尚未接入控制回路（或 FU2 控制电源未接通），KM1 未吸合，21NC-22NC 保持闭合。');
     }
   }
   if (has('KM2:A1')) {
     const c = coils.KM2, on = km.KM2;
-    if (on) msgs.push(`KM2 线圈 A1-A2 形成 ${c.voltage}V（${c.type}）有效回路 → 吸合：主触点与 13NO-14NO 闭合，21NC-22NC 断开。`);
+    if (on) msgs.push('KM2 线圈 A1-A2 形成 ' + c.voltage + 'V（' + c.type + '）有效回路 → 吸合：主触点与 13NO-14NO 闭合，21NC-22NC 断开。');
   }
-  if (lamps.HL1.lit) msgs.push(`HL1 指示灯点亮（${lamps.HL1.voltage}V，${lamps.HL1.type}）。`);
-  if (lamps.HL2.lit) msgs.push(`HL2 指示灯点亮（${lamps.HL2.voltage}V，${lamps.HL2.type}）。`);
+  if (lamps.HL1.lit) msgs.push('HL1 指示灯点亮（' + lamps.HL1.voltage + 'V，' + lamps.HL1.type + '）。');
+  if (lamps.HL2.lit) msgs.push('HL2 指示灯点亮（' + lamps.HL2.voltage + 'V，' + lamps.HL2.type + '）。');
 
-  const meterIds = ['A1', 'A2', 'A3'].filter(id => has(`${id}:1`));
+  const meterIds = ['A1', 'A2', 'A3'].filter(id => has(id + ':1'));
   if (meterIds.length && motor.running) {
     const vals = meterIds.map(id => meters[id] || 0);
-    const shown = meterIds.map((id, i) => `${id} ${vals[i].toFixed(2)} A`).join('、');
+    const shown = meterIds.map((id, i) => id + ' ' + vals[i].toFixed(2) + ' A').join('、');
     if (vals.every(v => v > 0)) {
-      msgs.push(`电流互感器 TA1–TA3 二次侧经电流表闭合：读数 ${shown}（一次侧约 ${vals[0].toFixed(2)} A）。`);
+      msgs.push('电流互感器 TA1–TA3 二次侧经电流表闭合：读数 ' + shown + '（一次侧约 ' + vals[0].toFixed(2) + ' A）。');
     } else {
-      msgs.push(`电动机已运行，但电流表读数不全（${shown}）：请检查对应 TA 的 S1/S2 与电流表 1/2 端是否接成闭合回路；TA 二次侧不得开路。`);
+      msgs.push('电动机已运行，但电流表读数不全（' + shown + '）：请检查对应 TA 的 S1/S2 与电流表 1/2 端是否接成闭合回路；TA 二次侧不得开路。');
     }
   }
 
   if (motor.running) {
-    msgs.push(`电动机 M 三端 U/V/W 分别得到 ${motor.phases.U}/${motor.phases.V}/${motor.phases.W} → 三相齐全，${motor.direction === 'forward' ? '正转（顺时针）' : '反转（逆时针）'}，约 ${Math.abs(motor.rpm)} r/min。`);
+    msgs.push('电动机 M 三端 U/V/W 分别得到 ' + motor.phases.U + '/' + motor.phases.V + '/' + motor.phases.W + ' → 三相齐全，' + (motor.direction === 'forward' ? '正转（顺时针）' : '反转（逆时针）') + '，约 ' + Math.abs(motor.rpm) + ' r/min。');
   } else if (motor.phaseLoss) {
-    msgs.push(`电动机 M 缺相：${motor.missingPhases.join('、')} 端未取得相线电位，立即停转！请检查 KM1 主触点、FU1、TA 一次侧、FR 与 M 的接线。`);
+    msgs.push('电动机 M 缺相：' + motor.missingPhases.join('、') + ' 端未取得相线电位，立即停转！请检查 KM1 主触点、FU1、TA 一次侧、FR 与 M 的接线。');
   } else if (km.KM1 || km.KM2) {
     msgs.push('接触器已吸合，但电动机 U/V/W 未取得完整三相电源，电动机不转。');
+  }
+  return msgs;
+}
+
+/* —— 通用文案：按电路类型（motor / lighting / distribution）生成 —— */
+const BRANCH_NAMES = { QF2: '插座（漏电保护）支路', QF3: '照明 1 支路', QF4: '照明 2 支路', QF5: '备用支路' };
+function buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, loads, validWires }) {
+  const T = ctx.terminals;
+  const msgs = [];
+  const has = (id) => !!T[id];
+  const qfs = BREAKER_IDS.filter(id => has(id + ':L1') || has(id + ':L'));
+  const closed = qfs.filter(id => devices[id].closed);
+  const open = qfs.filter(id => !devices[id].closed);
+
+  if (validWires.length === 0) msgs.push('画布上还没有导线：请点击两个端子开始接线，或打开“参考接线”观摩。');
+  if (!closed.length) msgs.push((qfs.join('、') || '断路器') + ' 均处于 OFF：电路未送电。');
+  else if (ctx.kind === 'distribution') msgs.push('已合闸：' + closed.join('、') + (open.length ? '；分闸：' + open.join('、') : '') + '。进线经 QF1 送到 L 出线母线，零排 N 与地排 PE 已接入。');
+  else if (ctx.kind === 'lighting') msgs.push('已合闸：' + closed.join('、') + (open.length ? '；分闸：' + open.join('、') : '') + '。');
+
+  if (devices.FR.tripped) msgs.push('FR 热继电器已脱扣：95-96 常闭断开，控制回路被切断；97-98 常开闭合。请排查后按 RESET 复位。');
+
+  for (const id of ['KM1', 'KM2']) {
+    if (!has(id + ':A1')) continue;
+    const c = coils[id], on = km[id];
+    if (on) msgs.push(id + ' 线圈 A1-A2 形成 ' + c.voltage + 'V（' + c.type + '）有效回路 → 吸合：主触点与 13NO-14NO 闭合，21NC-22NC 断开。');
+    else if (c.aSources.length || c.bSources.length) msgs.push(id + ' 线圈尚未得电：A1 侧 [' + (c.aSources.join(',') || '无电源') + ']，A2 侧 [' + (c.bSources.join(',') || '无电源') + ']；需由启动按钮或自锁支路使 A1、A2 分别取得控制电源两相。');
+    else msgs.push(id + ' 线圈 A1/A2 尚未接入控制回路（或控制电源未接通），' + id + ' 未吸合。');
+  }
+  if (km.KM1 && km.KM2) msgs.push('KM1 与 KM2 同时吸合：主回路相间短路，应立即跳闸！');
+
+  if (lamps.HL1.lit) msgs.push('HL1 指示灯点亮（' + lamps.HL1.voltage + 'V，' + lamps.HL1.type + '）。');
+  if (lamps.HL2.lit) msgs.push('HL2 指示灯点亮（' + lamps.HL2.voltage + 'V，' + lamps.HL2.type + '）。');
+
+  const meterIds = ['A1', 'A2', 'A3'].filter(id => has(id + ':1'));
+  if (meterIds.length && motor.running) {
+    const vals = meterIds.map(id => meters[id] || 0);
+    const shown = meterIds.map((id, i) => id + ' ' + vals[i].toFixed(2) + ' A').join('、');
+    if (vals.every(v => v > 0)) msgs.push('电流互感器 TA1–TA3 二次侧经电流表闭合：读数 ' + shown + '（一次侧约 ' + vals[0].toFixed(2) + ' A）。');
+    else msgs.push('电动机已运行，但电流表读数不全（' + shown + '）：请检查对应 TA 的 S1/S2 与电流表 1/2 端是否接成闭合回路；TA 二次侧不得开路。');
+  }
+
+  if (has('M:U')) {
+    if (motor.running) {
+      msgs.push('电动机 M 三端 U/V/W 分别得到 ' + motor.phases.U + '/' + motor.phases.V + '/' + motor.phases.W + ' → 三相齐全，' + (motor.direction === 'forward' ? '正转（顺时针）' : '反转（逆时针）') + '，约 ' + Math.abs(motor.rpm) + ' r/min' + (ctx.kind === 'motor' && devices.FR.tripped ? '。' : '。'));
+    } else if (motor.phaseLoss) {
+      msgs.push('电动机 M 缺相：' + motor.missingPhases.join('、') + ' 端未取得相线电位，立即停转！请检查接触器主触点、熔断器、热继电器与 M 的接线。');
+    } else if (km.KM1 || km.KM2) {
+      msgs.push('接触器已吸合，但电动机 U/V/W 未取得完整三相电源，电动机不转。');
+    }
+  }
+
+  if (loads) {
+    if (has('LAMP:L')) msgs.push(loads.lamp.lit ? '灯泡 EL 点亮（' + loads.lamp.voltage + 'V，' + loads.lamp.type + '）。' : '灯泡 EL 未点亮：需 QF3 合闸、S1 与 S2 位于同一位置（COM-L1 或 COM-L2），且灯泡 L、N 两端分别接到 S2:COM 与 N 节点。');
+    if (has('BALLAST:L')) {
+      if (loads.ballast.live && loads.tube.lit) msgs.push('镇流器与日光灯管得电点亮（' + loads.ballast.voltage + 'V，' + loads.ballast.type + '）。');
+      else if (loads.ballast.live) msgs.push('镇流器已得电，但日光灯管未点亮：请检查镇流器 T1/T2 与灯管 T1/T2 之间的两根锡焊连线（绞接搪锡）。');
+      else if (has('S3:1') && !devices.S3.closed) msgs.push('S3 单控开关处于断开位置：镇流器与日光灯管支路未送电。');
+      else msgs.push('镇流器未得电：请检查 S3、镇流器 L/N 与 QF3 出线的接线。');
+    }
+    if (has('XS:L')) {
+      if (loads.socket.live) msgs.push('三孔插座 XS 已得电（' + loads.socket.voltage + 'V，' + loads.socket.type + '）' + (loads.socket.peOk ? '，PE 保护线已接地。' : '；但 PE 端未接地，请把 XS:PE 接到 PWR:PE！'));
+      else msgs.push('三孔插座 XS 未得电：请检查 QF2 是否合闸，以及 L、N 分别接到 QF2 的 L/N 极出线端。');
+    }
+    if (has('SPD:L')) msgs.push(loads.spd.live ? '电涌保护器 SPD 已接入 ' + loads.spd.voltage + 'V（' + loads.spd.type + '）电源，处于正常监视状态。' : '电涌保护器 SPD 未得电或接线不完整：上端 L、N 应取自 QF1 出线，PE 端接至地排。');
+    if (ctx.kind === 'distribution') {
+      for (const id of ['QF2', 'QF3', 'QF4', 'QF5']) {
+        if (!has(id + ':L') || id === 'QF2') continue;
+        const b = loads.branches[id];
+        if (!b) continue;
+        if (id === 'QF5') continue; // QF5 为备用 1P 支路，不单独播报
+        if (b.live) msgs.push((BRANCH_NAMES[id] || id) + '（' + id + ' 负载侧）已得电。');
+        else if (devices[id].closed) msgs.push((BRANCH_NAMES[id] || id) + '（' + id + '）已合闸但负载侧未完全得电：请检查 L 与 N 接线。');
+      }
+    }
   }
   return msgs;
 }
@@ -559,14 +744,13 @@ function buildMessages({ devices, km, coils, lamps, meters, motor, validWires })
 /**
  * 用指定导线和内部边构建分区。返回 { dsu, groups, groupOf: Map(terminal -> groupKey) }
  * links 缺省为 []：接线验收按“纯导线网表”比较，器件内部触点/断路器不作为借路边，
- * 这样可发现“绕过 QF2 / 旁路 FR 95-96 / 从断路器负载侧借电”等静态并查集查不出的错误。
- * 动态仿真仍使用 getPassiveLinks() 的全部内部边。
+ * 这样可发现“绕过断路器 / 旁路 FR 95-96 / 从断路器负载侧借电”等静态并查集查不出的错误。
  */
-export function buildStaticNetlist(wires, links = []) {
-  const graph = buildGraph(normalizeWires(wires), links || []);
+export function buildStaticNetlist(wires, links = [], ctxInput = null) {
+  const ctx = resolveCtx(ctxInput);
+  const graph = buildGraph(normalizeWires(wires, ctx), links || [], ctx);
   const groups = graph.dsu.groups();
   const groupOf = new Map();
-  let idx = 0;
   for (const [root, members] of groups) {
     for (const m of members) groupOf.set(m, root);
   }
@@ -574,13 +758,14 @@ export function buildStaticNetlist(wires, links = []) {
 }
 
 /** 比较两个分区在指定端子集合上的等价性，返回缺失/多余合并对（每对只出现一次） */
-export function comparePartitions(userWires, refWires, links = []) {
+export function comparePartitions(userWires, refWires, links = [], ctxInput = null) {
+  const ctx = resolveCtx(ctxInput);
   const used = links || [];
-  const ref = buildStaticNetlist(refWires, used);
-  const usr = buildStaticNetlist(userWires, used);
+  const ref = buildStaticNetlist(refWires, used, ctx);
+  const usr = buildStaticNetlist(userWires, used, ctx);
   // 只比较在参考接线或用户接线中出现过的端子，避免未使用端子产生噪声
   const set = new Set();
-  const collect = (ws) => { for (const w of normalizeWires(ws)) { set.add(w.from); set.add(w.to); } };
+  const collect = (ws) => { for (const w of normalizeWires(ws, ctx)) { set.add(w.from); set.add(w.to); } };
   collect(refWires); collect(userWires);
   const list = [...set];
   const missing = [], extra = [];
@@ -595,4 +780,3 @@ export function comparePartitions(userWires, refWires, links = []) {
   }
   return { missing, extra, ref, usr };
 }
-

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><title>electrician-sim K31-04 核心自检</title></head>
+<html lang="zh-CN"><head><meta charset="UTF-8"><title>electrician-sim 多科目核心自检</title></head>
 <body>
-<h1>electrician-sim · K31-04 核心逻辑自检</h1>
+<h1>electrician-sim · 多科目核心逻辑自检（K31-01 ～ K31-05）</h1>
 <p id="summary">运行中…</p>
 <pre id="out" style="white-space:pre-wrap;font:12px/1.5 Consolas,monospace"></pre>
 <script type="module">
@@ -46,7 +46,7 @@ const hasMsg = (s, re) => (s.messages || []).some(m => re.test(m));
 
 try {
   /* 0) 数据完整性、布局与网表 */
-  check('TASKS 仅保留 K31-04 一个试点科目', TASKS.length === 1 && TASKS[0].id === 'k31-04', JSON.stringify(TASKS.map(t => t.id)));
+  check('TASKS 含 K31-01～K31-05 五个科目且按编号排序', TASKS.map(t => t.id).join(',') === 'k31-01,k31-02,k31-03,k31-04,k31-05', JSON.stringify(TASKS.map(t => t.id)));
   const ids = COMPONENTS.map(c => c.id);
   const expectedIds = ['PWR', 'QF1', 'FU1', 'FU2', 'KM1', 'TA1', 'TA2', 'TA3', 'A1', 'A2', 'A3', 'FR', 'SB1', 'SB2', 'M'];
   check('元件清单为 15 个：PWR/QF1/FU1/FU2/KM1/TA1–3/A1–3/FR/SB1/SB2/M', COMPONENTS.length === 15 && expectedIds.every(id => ids.includes(id)), ids.join(','));
@@ -321,7 +321,250 @@ try {
     check('参考网表关键节点：KM1:A2+FU2:4 同组，FU2:4 与 FU2:3 不同组（经 FU2 熔体）', nets.get('KM1:A2') === nets.get('FU2:4') && nets.get('FU2:4') !== nets.get('FU2:3'), '');
     check('参考网表关键节点：TAk:P1 与 TAk:P2 不同组（经 TA 一次侧）、TAk:S1 与 S2 不同组（经电流表）', ['1', '2', '3'].every(k => nets.get('TA' + k + ':P1') !== nets.get('TA' + k + ':P2') && nets.get('TA' + k + ':S1') !== nets.get('TA' + k + ':S2')), '');
   }
-} catch (err) {
+  /* 8) 多科目：布局、数据完整性、参考接线清洁、评分 100 */
+  const mkWires = (task, list = task.refWires) => list.map(({ from, to, color }, i) => ({ id: 'm' + (i + 1), from, to, color }));
+  const mkExtra = (task, from, to, color = 'control') => [...mkWires(task), { id: 'bad', from, to, color }];
+  const mkWithout = (task, from, to) => mkWires(task).filter(w => !((w.from === from && w.to === to) || (w.from === to && w.to === from)));
+  function mkBase(qfs = ['QF1']) { const d = createDefaultDevices(false); for (const q of qfs) if (d[q]) d[q].closed = true; return d; }
+  function mkAdopt(d, s) { for (const id of ['KM1', 'KM2']) if (s.devices && s.devices[id]) d[id].energized = !!s.devices[id].energized; if (s.tripped) for (const q of s.tripped) if (d[q]) d[q].closed = false; return d; }
+  function mkRun(task, d, wires) { return simulate(d, wires || mkWires(task), { layout: task.layout, referenceWires: task.refWires }); }
+  function mkPress(task, d, id, wires) { d[id].pressed = true; const s = mkRun(task, d, wires); mkAdopt(d, s); return s; }
+  function mkRelease(task, d, id, wires, twoStep = false) {
+    let s;
+    if (twoStep) { d[id].pressed = false; d[id].opening = true; s = mkRun(task, d, wires); mkAdopt(d, s); d[id].opening = false; s = mkRun(task, d, wires); mkAdopt(d, s); }
+    else { d[id].pressed = false; d[id].opening = false; s = mkRun(task, d, wires); mkAdopt(d, s); }
+    return s;
+  }
+  const mkFmt = (s) => JSON.stringify({ short: s.shortCircuit, tripped: s.tripped, fault: s.fault && s.fault.kinds, km: { KM1: !!(s.coils && s.coils.KM1.active), KM2: !!(s.coils && s.coils.KM2.active) }, motor: s.motor && [s.motor.running, s.motor.direction, s.motor.rpm] });
+  const T1s = getTask('k31-01'), T2s = getTask('k31-02'), T3s = getTask('k31-03'), T5s = getTask('k31-05');
+  {
+    const expectBoard = { 'k31-01': [2000, 1480], 'k31-02': [2000, 1480], 'k31-03': [2000, 1480], 'k31-04': [2000, 1760], 'k31-05': [2000, 1600] };
+    const boards = TASKS.map(t => t.layout.board);
+    check('多科目布局：5 科布局齐全，画布尺寸 2000×1480（01/02/03）、2000×1760（04）、2000×1600（05）、8px 栅格', TASKS.length === 5 && TASKS.every(t => { const b = expectBoard[t.id]; return !!b && t.layout.board.width === b[0] && t.layout.board.height === b[1] && t.layout.board.grid === 8; }), JSON.stringify(boards.map(b => [b.width, b.height])));
+    const offGridAll = TASKS.flatMap(t => t.layout.terminalList.filter(p => p.x % 8 !== 0 || p.y % 8 !== 0).map(p => p.id));
+    const offEdgeAll = TASKS.flatMap(t => t.layout.terminalList.filter(p => { const r = t.layout.componentById[p.comp].rect; const onV = (p.x === r.x || p.x === r.x + r.w) && p.y >= r.y && p.y <= r.y + r.h; const onH = (p.y === r.y || p.y === r.y + r.h) && p.x >= r.x && p.x <= r.x + r.w; return !onV && !onH; }).map(p => p.id));
+    const idsUnique = TASKS.every(t => t.layout.terminalList.length === new Set(t.layout.terminalList.map(p => p.id)).size && t.layout.terminalList.every(p => t.layout.terminals[p.id] === p));
+    check('多科目布局：全部端子位于器件壳体边缘、坐标为 8 的倍数、端口 ID 唯一', offGridAll.length === 0 && offEdgeAll.length === 0 && idsUnique, JSON.stringify({ offGridAll: offGridAll.slice(0, 5), offEdgeAll: offEdgeAll.slice(0, 5), idsUnique }));
+    const overlapAll = [];
+    for (const t of TASKS) { const cs = t.layout.components; for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) { const a = cs[i].rect, b = cs[j].rect; if (a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y) overlapAll.push(t.id + ':' + cs[i].id + '/' + cs[j].id); } }
+    check('多科目布局：各科器件矩形互不重叠', overlapAll.length === 0, JSON.stringify(overlapAll.slice(0, 6)));
+    const wireStats = TASKS.map(t => { const Tt = t.layout.terminals; const bad = t.refWires.filter(w => !Tt[w.from] || !Tt[w.to] || w.from === w.to); const keys = t.refWires.map(w => w.from < w.to ? w.from + '|' + w.to : w.to + '|' + w.from); const dup = keys.filter((k, i) => keys.indexOf(k) !== i); const badColor = t.refWires.filter(w => expectedColorKey(t, w) !== w.color); return { id: t.id, n: t.refWires.length, bad: bad.length, dup: dup.length, badColor: badColor.length, score: checkWiring(t, mkWires(t)).score, clean: !assertReferenceClean(t).shortCircuit }; });
+    check('多科目参考接线：0 未知端子 / 0 重复端子对 / 全部线色符合 expectedColorKey / 参考网表无短路 / 评分 100', wireStats.every(s => s.bad === 0 && s.dup === 0 && s.badColor === 0 && s.clean && s.score === 100), JSON.stringify(wireStats));
+    const counts = { 'k31-01': 13, 'k31-02': 21, 'k31-03': 28, 'k31-04': 34, 'k31-05': 38 };
+    check('多科目参考接线根数：K31-01 13 / K31-02 21 / K31-03 28 / K31-04 34 / K31-05 38', TASKS.every(t => t.refWires.length === counts[t.id]), JSON.stringify(TASKS.map(t => [t.id, t.refWires.length])));
+    const traceLen = (t) => (t.phaseTrace instanceof Set ? t.phaseTrace.size : Object.keys(t.phaseTrace || {}).length);
+    check('多科目任务元数据齐全：badge / kind / colorRule / controls / phaseTrace 均有值', TASKS.every(t => !!t.badge && !!t.layout.kind && typeof t.colorRule === 'string' && t.colorRule.length > 10 && typeof t.controls === 'string' && t.controls.length > 5 && traceLen(t) > 0 && t.layout && t.layout.id === t.id), JSON.stringify(TASKS.map(t => [t.id, !!t.badge, typeof t.colorRule, typeof t.controls, traceLen(t)])));
+  }
+
+  /* 8.1) K31-03：单向连续运转（带点动）—— SB1 复合启动 / SB2 复合点动 / SB3 停止 */
+  {
+    const d = mkBase(['QF1']);
+    let s = mkRun(T3s, d);
+    check('K31-03 合 QF1 未操作：KM1 不吸合、电机停转', !s.shortCircuit && !s.coils.KM1.active && !s.motor.running, mkFmt(s));
+    s = mkPress(T3s, d, 'SB1');
+    check('K31-03 按住 SB1：KM1 吸合 380V L-L、电机正转 1420 r/min、1.15 A、L1/L2/L3', s.coils.KM1.active && s.coils.KM1.voltage === 380 && s.coils.KM1.type === 'L-L' && s.motor.running && s.motor.direction === 'forward' && s.motor.rpm === 1420 && s.motor.current === 1.15 && s.motor.phases.U === 'L1' && s.motor.phases.V === 'L2' && s.motor.phases.W === 'L3', mkFmt(s) + ' ' + JSON.stringify(s.coils.KM1));
+    s = mkRelease(T3s, d, 'SB1', undefined, true);
+    check('K31-03 松开 SB1（两步）：KM1 经 13NO-14NO 自锁保持，电机继续正转', s.coils.KM1.active && s.motor.running && s.motor.direction === 'forward' && s.motor.rpm === 1420 && s.motor.current === 1.15, mkFmt(s));
+    s = mkPress(T3s, d, 'SB2');
+    check('K31-03 运行中按住 SB2：常闭 1-2 断开自锁但常开 3-4 仍供线圈，KM1 保持吸合、电机运行', s.coils.KM1.active && s.motor.running && s.motor.direction === 'forward', mkFmt(s));
+    s = mkRelease(T3s, d, 'SB2', undefined, true);
+    check('K31-03 松开 SB2（两步）：常开先断、常闭后合，KM1 释放、电机停转不再自锁', !s.coils.KM1.active && !s.motor.running, mkFmt(s));
+    s = mkPress(T3s, d, 'SB2');
+    check('K31-03 停机时按住 SB2（点动）：KM1 吸合、电机转动', s.coils.KM1.active && s.motor.running && s.motor.direction === 'forward', mkFmt(s));
+    s = mkRelease(T3s, d, 'SB2', undefined, true);
+    check('K31-03 松开 SB2（点动释放两步）：KM1 立即释放、电机停转', !s.coils.KM1.active && !s.motor.running, mkFmt(s));
+    s = mkPress(T3s, d, 'SB1'); s = mkRelease(T3s, d, 'SB1', undefined, true);
+    s = mkPress(T3s, d, 'SB3');
+    check('K31-03 运行中按住 SB3：KM1 释放、电机停转', !s.coils.KM1.active && !s.motor.running, mkFmt(s));
+    s = mkRelease(T3s, d, 'SB3');
+    check('K31-03 松开 SB3：不会自行重启', !s.coils.KM1.active && !s.motor.running, mkFmt(s));
+    {
+      const d2 = mkBase(['QF1']); const w = mkWithout(T3s, 'KM1:14', 'KM1:A1');
+      let s2 = mkPress(T3s, d2, 'SB1', w);
+      const held = s2.coils.KM1.active && s2.motor.running;
+      s2 = mkRelease(T3s, d2, 'SB1', w, true);
+      check('K31-03 缺 13-14 自锁线：按住 SB1 可吸合，松开即停', held && !s2.coils.KM1.active && !s2.motor.running, mkFmt(s2));
+    }
+    s = mkPress(T3s, d, 'SB1'); s = mkRelease(T3s, d, 'SB1', undefined, true);
+    d.FR.tripped = true; s = mkRun(T3s, d);
+    check('K31-03 FR 脱扣：运行中的 KM1 释放、电机停转', !s.coils.KM1.active && !s.motor.running, mkFmt(s));
+    s = mkPress(T3s, d, 'SB1');
+    check('K31-03 FR 脱扣后按 SB1：不能启动', !s.coils.KM1.active && !s.motor.running, mkFmt(s));
+    mkRelease(T3s, d, 'SB1', undefined, true);
+    d.FR.tripped = false; s = mkRun(T3s, d);
+    check('K31-03 FR RESET 复位后未按 SB1：不会自行启动', !s.coils.KM1.active && !s.motor.running, mkFmt(s));
+    s = mkPress(T3s, d, 'SB1'); s = mkRelease(T3s, d, 'SB1', undefined, true);
+    check('K31-03 复位后重新按 SB1：正常启动并自锁', s.coils.KM1.active && s.motor.running && s.motor.direction === 'forward', mkFmt(s));
+    {
+      const ds = mkBase(['QF1']); ds.KM1.energized = true;
+      const ss = mkRun(T3s, ds, mkExtra(T3s, 'QF1:T1', 'QF1:T2', 'L2'));
+      check('K31-03 短路 QF1:T1–QF1:T2：判短路、跳 QF1、KM1 释放', ss.shortCircuit && ss.tripped.includes('QF1') && ss.devices.KM1.energized === false, mkFmt(ss));
+    }
+  }
+
+  /* 8.2) K31-05：正反转（接触器互锁，KM2 出线换相） */
+  {
+    const exp5 = (from, to) => expectedColorKey(T5s, { from, to });
+    const phasePairs = [
+      ['FU1:2', 'KM2:L1', 'L1'], ['FU1:4', 'KM2:L2', 'L2'], ['FU1:6', 'KM2:L3', 'L3'],
+      ['KM1:T1', 'FR:L1', 'L1'], ['KM1:T2', 'FR:L2', 'L2'], ['KM1:T3', 'FR:L3', 'L3'],
+      ['KM2:T1', 'FR:L3', 'L1'], ['KM2:T2', 'FR:L2', 'L2'], ['KM2:T3', 'FR:L1', 'L3'],
+      ['FR:T1', 'M:U', 'L1'], ['FR:T2', 'M:V', 'L2'], ['FR:T3', 'M:W', 'L3'],
+    ];
+    const badPhase = phasePairs.filter(([a, b, c]) => exp5(a, b) !== c);
+    check('K31-05 换相线色：KM2 进线同相序、出线按 KM2 出线端所带相色（T1→FR:L3 黄、T2→FR:L2 绿、T3→FR:L1 红）', badPhase.length === 0, JSON.stringify(badPhase));
+    const refBad5 = T5s.refWires.filter(w => expectedColorKey(T5s, w) !== w.color);
+    check('K31-05 全部 38 根参考线颜色符合 expectedColorKey', refBad5.length === 0, refBad5.map(w => w.from + '→' + w.to + ':' + w.color).join(','));
+    const ctrlWires = T5s.refWires.filter(w => w.color === 'control').length;
+    check('K31-05 控制回路 16 根（14 根黑线 + FU2 进线 2 根相色线）：SB1/SB2 仅用常开 3-4，不含按钮联锁线', ctrlWires === 14 && T5s.refWires.length - ctrlWires === 24 && !T5s.refWires.some(w => /^SB[12]:[12]$/.test(w.from) || /^SB[12]:[12]$/.test(w.to)), 'ctrl=' + ctrlWires);
+    const d = mkBase(['QF1']);
+    let s = mkRun(T5s, d);
+    check('K31-05 合 QF1 未操作：KM1、KM2 均不吸合，电机停转', !s.shortCircuit && !s.coils.KM1.active && !s.coils.KM2.active && !s.motor.running, mkFmt(s));
+    s = mkPress(T5s, d, 'SB1');
+    check('K31-05 按住 SB1：KM1 吸合（380V L-L）、KM2 不吸合，正转 1420 r/min、U/V/W=L1/L2/L3', s.coils.KM1.active && s.coils.KM1.voltage === 380 && s.coils.KM1.type === 'L-L' && !s.coils.KM2.active && s.motor.running && s.motor.direction === 'forward' && s.motor.rpm === 1420 && s.motor.current === 1.15 && s.motor.phases.U === 'L1' && s.motor.phases.V === 'L2' && s.motor.phases.W === 'L3', mkFmt(s) + ' ' + JSON.stringify(s.coils));
+    s = mkRelease(T5s, d, 'SB1');
+    check('K31-05 松开 SB1：KM1 经 13NO-14NO 自锁保持正转', s.coils.KM1.active && !s.coils.KM2.active && s.motor.running && s.motor.direction === 'forward', mkFmt(s));
+    s = mkPress(T5s, d, 'SB2');
+    check('K31-05 正转运行中按住 SB2：KM1 仍吸合、KM2 因 KM1 常闭 21-22 断开而不吸合，正转保持', s.coils.KM1.active && !s.coils.KM2.active && s.motor.running && s.motor.direction === 'forward' && s.motor.phases.U === 'L1', mkFmt(s) + ' ' + JSON.stringify(s.coils));
+    s = mkRelease(T5s, d, 'SB2');
+    check('K31-05 松开 SB2：正转保持、KM2 仍未吸合', s.coils.KM1.active && !s.coils.KM2.active && s.motor.running && s.motor.direction === 'forward', mkFmt(s));
+    s = mkPress(T5s, d, 'SB3');
+    check('K31-05 按住 SB3：KM1 释放、电机停转', !s.coils.KM1.active && !s.coils.KM2.active && !s.motor.running, mkFmt(s));
+    s = mkRelease(T5s, d, 'SB3');
+    check('K31-05 松开 SB3：不会自行重启', !s.coils.KM1.active && !s.coils.KM2.active && !s.motor.running, mkFmt(s));
+    s = mkPress(T5s, d, 'SB2');
+    check('K31-05 按 SB2：KM2 吸合、KM1 不吸合，反转 -1420 r/min、U/V/W=L3/L2/L1（L1、L3 互换）', s.coils.KM2.active && s.coils.KM2.voltage === 380 && !s.coils.KM1.active && s.motor.running && s.motor.direction === 'reverse' && s.motor.rpm === -1420 && s.motor.current === 1.15 && s.motor.phases.U === 'L3' && s.motor.phases.V === 'L2' && s.motor.phases.W === 'L1', mkFmt(s) + ' ' + JSON.stringify(s.coils));
+    s = mkRelease(T5s, d, 'SB2');
+    check('K31-05 松开 SB2：KM2 经 13NO-14NO 自锁保持反转', s.coils.KM2.active && !s.coils.KM1.active && s.motor.running && s.motor.direction === 'reverse' && s.motor.rpm === -1420, mkFmt(s));
+    s = mkPress(T5s, d, 'SB1');
+    check('K31-05 反转运行中按住 SB1：KM2 仍吸合、KM1 因 KM2 常闭 21-22 断开而不吸合，反转保持', s.coils.KM2.active && !s.coils.KM1.active && s.motor.running && s.motor.direction === 'reverse' && s.motor.phases.U === 'L3', mkFmt(s) + ' ' + JSON.stringify(s.coils));
+    s = mkRelease(T5s, d, 'SB1');
+    check('K31-05 松开 SB1：反转保持', s.coils.KM2.active && !s.coils.KM1.active && s.motor.running && s.motor.direction === 'reverse', mkFmt(s));
+    s = mkPress(T5s, d, 'SB3'); s = mkRelease(T5s, d, 'SB3');
+    s = mkPress(T5s, d, 'SB1'); s = mkRelease(T5s, d, 'SB1');
+    check('K31-05 按 SB3 停止后再按 SB1：可切回正转并自锁', s.coils.KM1.active && !s.coils.KM2.active && s.motor.running && s.motor.direction === 'forward' && s.motor.phases.U === 'L1' && s.motor.phases.W === 'L3', mkFmt(s));
+    {
+      const d2 = mkBase(['QF1']); const w = mkWithout(T5s, 'SB1:3', 'KM1:13');
+      let s2 = mkPress(T5s, d2, 'SB1', w); const held = s2.coils.KM1.active && s2.motor.running;
+      s2 = mkRelease(T5s, d2, 'SB1', w);
+      check('K31-05 缺 KM1 自锁线（SB1:3→KM1:13）：按住 SB1 可吸合，松开即停', held && !s2.coils.KM1.active && !s2.motor.running, mkFmt(s2));
+    }
+    d.FR.tripped = true; s = mkRun(T5s, d);
+    check('K31-05 FR 脱扣：运行中的 KM2 释放、电机停转', !s.coils.KM1.active && !s.coils.KM2.active && !s.motor.running, mkFmt(s));
+    s = mkPress(T5s, d, 'SB1');
+    check('K31-05 FR 脱扣后按 SB1：不能启动', !s.coils.KM1.active && !s.motor.running, mkFmt(s));
+    mkRelease(T5s, d, 'SB1');
+    d.FR.tripped = false; s = mkRun(T5s, d);
+    s = mkPress(T5s, d, 'SB2');
+    check('K31-05 FR 复位后未按按钮不启动；改按 SB2 可反转启动', !s.coils.KM1.active && s.coils.KM2.active && s.motor.running && s.motor.direction === 'reverse', mkFmt(s));
+    {
+      const ds = mkBase(['QF1']); ds.KM1.energized = true; ds.KM2.energized = true;
+      const ss = mkRun(T5s, ds);
+      check('K31-05 KM1、KM2 同时吸合：主回路相间短路，跳 QF1，两 KM 释放', ss.shortCircuit && ss.tripped.includes('QF1') && ss.devices.KM1.energized === false && ss.devices.KM2.energized === false, mkFmt(ss));
+    }
+    {
+      const df = mkBase(['QF1']);
+      const wf = mkExtra(T5s, 'KM2:21', 'KM2:22', 'control');
+      wf.push({ id: 'bad2', from: 'KM1:21', to: 'KM1:22', color: 'control' });
+      df.SB1.pressed = true; df.SB2.pressed = true;
+      const sf = mkRun(T5s, df, wf);
+      check('K31-05 错接旁路 KM 常闭互锁并同时按 SB1/SB2：两 KM 同时吸合判相间短路，跳 QF1、两 KM 释放', sf.shortCircuit && sf.tripped.includes('QF1') && sf.devices.KM1.energized === false && sf.devices.KM2.energized === false, mkFmt(sf));
+    }
+    {
+      const ds = mkBase(['QF1']); ds.KM1.energized = true;
+      const ss = mkRun(T5s, ds, mkExtra(T5s, 'QF1:T1', 'QF1:T2', 'L2'));
+      check('K31-05 短路 QF1:T1–QF1:T2：判短路、跳 QF1', ss.shortCircuit && ss.tripped.includes('QF1'), mkFmt(ss));
+    }
+  }
+
+  /* 8.3) K31-01：低压配电箱 */
+  {
+    const all = ['QF1', 'QF2', 'QF3', 'QF4', 'QF5'];
+    const d = mkBase(all);
+    let s = mkRun(T1s, d);
+    check('K31-01 合 QF1–QF5：无短路、SPD 得电 220V（L-N）', s.ok && !s.shortCircuit && s.loads.spd.live && s.loads.spd.voltage === 220 && s.loads.spd.type === 'L-N', JSON.stringify(s.loads));
+    check('K31-01 合 QF1–QF5：QF2/QF3 负载侧 L、N 均得电，QF4/QF5 出线得电', s.loads.branches.QF2.live && s.loads.branches.QF2.L && s.loads.branches.QF2.N && s.loads.branches.QF3.live && s.loads.branches.QF3.L && s.loads.branches.QF3.N && s.loads.branches.QF4.live && s.loads.branches.QF4.L && s.loads.branches.QF5.live && s.loads.branches.QF5.L, JSON.stringify(s.loads.branches));
+    {
+      const d1 = mkBase(['QF1']); const s1 = mkRun(T1s, d1);
+      check('K31-01 仅合 QF1：SPD 得电，各分路出线不带电', s1.loads.spd.live && !s1.loads.branches.QF2.live && !s1.loads.branches.QF3.live && !s1.loads.branches.QF4.live && !s1.loads.branches.QF5.live, JSON.stringify(s1.loads));
+    }
+    {
+      const d2 = mkBase(all); d2.QF2.closed = false; const s2 = mkRun(T1s, d2);
+      check('K31-01 分断 QF2：仅 QF2 负载侧失电，SPD 与 QF3/QF4/QF5 不受影响', s2.loads.spd.live && !s2.loads.branches.QF2.live && s2.loads.branches.QF3.live && s2.loads.branches.QF4.live && s2.loads.branches.QF5.live, JSON.stringify(s2.loads.branches));
+    }
+    {
+      const ds = mkBase(all);
+      const ss = mkRun(T1s, ds, mkExtra(T1s, 'QF2:T1', 'QF2:T2', 'N'));
+      check('K31-01 QF2 出线短路（QF2:T1–QF2:T2）：判短路并跳 QF2', ss.shortCircuit && ss.tripped.length === 1 && ss.tripped[0] === 'QF2', mkFmt(ss));
+    }
+    {
+      const ds = mkBase(all);
+      const ss = mkRun(T1s, ds, mkExtra(T1s, 'QF1:T1', 'PE:PE', 'PE'));
+      check('K31-01 相线碰地排（QF1:T1–PE:PE）：判相-保护线短路并跳 QF1', ss.shortCircuit && ss.tripped.includes('QF1') && (ss.fault.kinds || []).includes('相-保护线短路'), mkFmt(ss));
+    }
+    {
+      const ds = mkBase(all);
+      const ss = mkRun(T1s, ds, mkExtra(T1s, 'SPD:L', 'N:N', 'N'));
+      check('K31-01 SPD:L–N 排短路（相-零）：判短路并跳 QF1', ss.shortCircuit && ss.tripped.includes('QF1') && (ss.fault.kinds || []).includes('相-零短路'), mkFmt(ss));
+    }
+    {
+      const ds = mkBase(all);
+      const w = mkExtra(T1s, 'N:N', 'PE:PE', 'PE');
+      const ss = mkRun(T1s, ds, w);
+      check('K31-01 零排 N 与地排 PE 短接：不按短路判据跳闸（无相线参与），但 checkWiring 应扣分', !ss.shortCircuit && !(ss.tripped || []).length && checkWiring(T1s, w).score < 100, mkFmt(ss) + ' score=' + checkWiring(T1s, w).score);
+    }
+  }
+
+  /* 8.4) K31-02：单相电能表带照明 */
+  {
+    const all = ['QF1', 'QF2', 'QF3'];
+    const d = mkBase(all);
+    let s = mkRun(T2s, d);
+    check('K31-02 合 QF1–QF3 默认位置：插座 XS 得电 220V 且 PE 接地，灯泡 EL 点亮（S1/S2 同位置）', s.loads.socket.live && s.loads.socket.voltage === 220 && s.loads.socket.type === 'L-N' && s.loads.socket.peOk === true && s.loads.lamp.lit && s.loads.lamp.voltage === 220, JSON.stringify(s.loads));
+    check('K31-02 合 QF1–QF3：镇流器得电、日光灯管 TUBE 点亮（220V）', s.loads.ballast.live && s.loads.ballast.voltage === 220 && s.loads.tube.lit && s.loads.tube.voltage === 220, JSON.stringify({ b: s.loads.ballast, t: s.loads.tube }));
+    {
+      const d1 = mkBase(['QF1']); const s1 = mkRun(T2s, d1);
+      check('K31-02 仅合 QF1：插座、灯泡、灯管均不得电', !s1.loads.socket.live && !s1.loads.lamp.lit && !s1.loads.tube.lit && !s1.loads.ballast.live && s1.loads.socket.peOk === true, JSON.stringify(s1.loads));
+    }
+    {
+      const d12 = mkBase(all); d12.S2.pos = 2; const s12 = mkRun(T2s, d12);
+      check('K31-02 S1=位置1、S2=位置2（不同位置）：灯泡灭，灯管仍亮', !s12.loads.lamp.lit && s12.loads.lamp.voltage === 0 && s12.loads.tube.lit && s12.loads.socket.live, JSON.stringify(s12.loads));
+      d12.S1.pos = 2; const s22 = mkRun(T2s, d12);
+      check('K31-02 S1=位置2、S2=位置2（同位置）：灯泡重新点亮', s22.loads.lamp.lit && s22.loads.tube.lit, JSON.stringify(s22.loads));
+      d12.S1.pos = 1; const s21 = mkRun(T2s, d12);
+      check('K31-02 S1=位置1、S2=位置2（再切 S1）：灯泡灭', !s21.loads.lamp.lit && s21.loads.tube.lit, JSON.stringify(s21.loads));
+    }
+    {
+      const d3 = mkBase(all); d3.S3.closed = false; const s3 = mkRun(T2s, d3);
+      check('K31-02 S3 断开：镇流器与灯管失电熄灭，插座与灯泡不受影响', !s3.loads.ballast.live && !s3.loads.tube.lit && s3.loads.lamp.lit && s3.loads.socket.live, JSON.stringify(s3.loads));
+    }
+    {
+      const w1 = mkWithout(T2s, 'BALLAST:T1', 'TUBE:T1');
+      const s1 = mkRun(T2s, mkBase(all), w1);
+      const w2 = mkWithout(T2s, 'BALLAST:T2', 'TUBE:T2');
+      const s2 = mkRun(T2s, mkBase(all), w2);
+      check('K31-02 少一根镇流器-灯管锡焊线（T1 或 T2）：镇流器仍得电但灯管不亮', s1.loads.ballast.live && !s1.loads.tube.lit && s2.loads.ballast.live && !s2.loads.tube.lit, JSON.stringify({ a: s1.loads.tube, b: s2.loads.tube }));
+    }
+    {
+      const w = mkWithout(T2s, 'PWR:PE', 'XS:PE');
+      const sx = mkRun(T2s, mkBase(all), w);
+      check('K31-02 拔掉 PWR:PE→XS:PE：插座仍得电但 peOk=false', sx.loads.socket.live && sx.loads.socket.peOk === false, JSON.stringify(sx.loads.socket));
+    }
+    {
+      const ds = mkBase(all);
+      const ss = mkRun(T2s, ds, mkExtra(T2s, 'QF2:T1', 'QF2:T2', 'N'));
+      check('K31-02 QF2 出线短路（QF2:T1–QF2:T2）：判短路并跳 QF2', ss.shortCircuit && ss.tripped.length === 1 && ss.tripped[0] === 'QF2', mkFmt(ss));
+    }
+    {
+      const ds = mkBase(all);
+      const ss = mkRun(T2s, ds, mkExtra(T2s, 'QF3:T1', 'QF3:T2', 'N'));
+      check('K31-02 QF3 出线短路（QF3:T1–QF3:T2）：判短路并跳 QF3', ss.shortCircuit && ss.tripped.length === 1 && ss.tripped[0] === 'QF3', mkFmt(ss));
+    }
+    {
+      const d3 = mkBase(['QF1', 'QF3']); const s3 = mkRun(T2s, d3);
+      check('K31-02 QF2 分闸、QF3 合闸：插座失电但灯泡与灯管正常点亮', !s3.loads.socket.live && s3.loads.lamp.lit && s3.loads.tube.lit, JSON.stringify(s3.loads));
+    }
+  }} catch (err) {
   results.push({ name: '测试运行异常', pass: false, detail: String(err && err.stack || err) });
 }
 
