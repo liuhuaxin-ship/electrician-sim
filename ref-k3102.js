@@ -51,10 +51,11 @@ b += pin(X_QN + 8, 384, '3', 'start') + pin(X_QN + 8, 452, '4', 'start');
 b += txt(334, 408, 'QF1', { size: 14.5, weight: 800 }) + txt(334, 424, '2P 总开关', { size: 10.5, weight: 600, color: MUTED });
 
 /* ---------------- QF1 出线：L 母线（x=180）与 N 母线（x=310） ---------------- */
-// L：QF1:T1 → 节点 (180,474) → 一路给 QF2、一路继续下行给 QF3
-// N：QF1:T2 → 节点 (310,500) → 一路给 QF2、一路继续下行给 QF3
-b += ln(X_QL, 438, X_QL, 672) + dot(X_QL, 474);
-b += ln(X_QN, 438, X_QN, 726) + dot(X_QN, 500);
+// L：QF1:T1 → 节点 (180,474) → 一路给 QF2、一路下行到 QF3:L（556 进）
+// N：QF1:T2 → 节点 (310,500) → 一路给 QF2、一路下行到 QF3:N（556 进）
+// 母线在 QF3 触点处断开，由 QF3 出线端（604）继续下行——导线不得从触点中间穿过
+b += ln(X_QL, 438, X_QL, 556) + dot(X_QL, 474);
+b += ln(X_QN, 438, X_QN, 556) + dot(X_QN, 500);
 
 /* ---------------- QF2 漏电保护器（2P）→ 三孔插座 XS ---------------- */
 const X_Q2L = 470, X_Q2N = 560;
@@ -84,6 +85,8 @@ b += wire([[X_Q2N, 554], [X_Q2N, xsN[1]], [xsN[0], xsN[1]]]);
 
 /* ---------------- QF3 照明支路（2P） ---------------- */
 b += contact(X_QL, 556, 604, 'no') + contact(X_QN, 556, 604, 'no');
+// QF3 出线：L 极 T1（180,604）→ 节点 (180,672)；N 极 T2（310,604）→ 节点 (310,726)
+b += ln(X_QL, 604, X_QL, 672) + ln(X_QN, 604, X_QN, 726);
 b += ln(X_QL - 4, 600, X_QN - 4, 600, { w: 1.8, dash: '5 3' });
 b += pin(X_QL - 8, 550, 'L') + pin(X_QN + 8, 550, 'N', 'start');
 b += pin(X_QL - 8, 620, 'T1') + pin(X_QN + 8, 620, 'T2', 'start');
@@ -128,8 +131,9 @@ b += dot(X_BN, 726) + ln(X_BN, 726, X_BN, BAL_Y);
 b += ln(960, 726, 960, 1060) + ln(960, 1060, 854, 1060) + ln(854, 1060, 854, 1000);
 
 /* ---------------- 灯泡双控支路：QF3:T1 → S1:COM —L1/L2— S2:COM → 灯泡 EL ---------------- */
-// L 馈线：节点 (180,672) → 下行到底部 y=1040 → 右行 → 上行到 S1:COM
-b += wire([[X_QL, 1040], [560, 1040], [560, 930], [600, 930]]);
+// L 馈线：节点 (180,672)（与 QF3:T1 下行线、S3 进线三线交汇，补连接圆点）→ 下行到底部 y=1040 → 右行 → 上行到 S1:COM
+b += dot(X_QL, 672);
+b += wire([[X_QL, 672], [X_QL, 1040], [560, 1040], [560, 930], [600, 930]]);
 // S1（左，COM 在左）：公共端 pivot (600,930)，静触点 L1 (648,900)、L2 (648,960)
 const S1X = 600, S2X = 760, Y_COM = 930, Y_L1 = 900, Y_L2 = 960;
 const TH1 = 42;                                       // 静触点距 COM 铰点的水平距离
@@ -150,11 +154,13 @@ b += ln(LK1A, Y_L1, LK1B, Y_L1) + ln(LK1A, Y_L2, LK1B, Y_L2);
 b += pin(LK1A - 4, Y_L1 - 8, 'L1', 'start') + pin(LK1B + 4, Y_L1 - 8, 'L1', 'end');
 b += pin(LK1A - 4, Y_L2 + 18, 'L2', 'start') + pin(LK1B + 4, Y_L2 + 18, 'L2', 'end');
 b += pin(S1X - 48, Y_COM - 6, 'COM') + txt(S1X - 42, 950, '公共端', { anchor: 'end', size: 10.5, weight: 600, color: MUTED });
-b += pin(S2X + 48, Y_COM - 6, 'COM', 'start') + txt(S2X + 42, 950, '公共端', { size: 10.5, weight: 600, color: MUTED });
+// S2 的 COM 引出线向右走 y=930：标签分列导线上、下方，避免压线
+b += pin(S2X + 24, Y_COM - 12, 'COM', 'start') + txt(S2X + 24, Y_COM + 20, '公共端', { size: 10.5, weight: 600, color: MUTED });
 
 // S2:COM → 灯泡 EL:L
 const LMPX = 880, LMPY = 1000, LMPR = 26;
-b += wire([[S2X + TH1, Y_COM], [940, Y_COM], [940, LMPY], [LMPX + LMPR, LMPY]]);
+b += wire([[S2X, Y_COM], [940, Y_COM], [940, LMPY], [LMPX + LMPR, LMPY]]);
+b += dot(S2X, Y_COM);
 // 灯泡
 b += circle(LMPX, LMPY, LMPR, { fill: PAPER, sw: 2.4 });
 b += ln(LMPX - 16, LMPY - 16, LMPX + 16, LMPY + 16, { w: 2.2 }) + ln(LMPX - 16, LMPY + 16, LMPX + 16, LMPY - 16, { w: 2.2 });

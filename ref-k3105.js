@@ -59,7 +59,7 @@ b += txt(268, 348, 'FU1 出线 → KM1/KM2 进线（同相序）', { size: 11.5,
 [c1, c2, c3, c4, c5, c6].forEach((x) => { b += contact(x, 418, 462, 'km-no'); });
 b += ln(88, 452, 456, 452, { w: 1.8, dash: '6 4' });
 b += txt(64, 446, 'KM1', { anchor: 'end', size: 15, weight: 800 });
-b += txt(478, 446, 'KM2', { anchor: 'start', size: 14.5, weight: 800 });
+b += txt(504, 446, 'KM2', { anchor: 'start', size: 14.5, weight: 800 });   // 让开 x=490 的 FU2:4 竖直回线
 [[c1, 'L1'], [c2, 'L2'], [c3, 'L3'], [c4, 'L1'], [c5, 'L2'], [c6, 'L3']].forEach(([x, s]) => {
   b += txt(x - 12, 486, s, { anchor: 'end', size: 12.5, weight: 700, color: INK2 });
 });
@@ -71,7 +71,7 @@ b += wire([[c5, 462], [c5, 522]]) + hopH(c5, c2, 522, [c3]);
 b += wire([[c6, 462], [c6, 538]]) + hopH(c6, c1, 538, [c3, c2]);
 b += dot(c3, 506) + dot(c2, 522) + dot(c1, 538);
 b += txt(280, 556, 'KM2 出线换相：L1、L3 两相对调', { size: 12.5, weight: 700, color: INK2 });
-b += txt(280, 573, 'KM2:T1→FR:L3、T2→FR:L2、T3→FR:L1', { size: 11.5, weight: 600, color: MUTED });
+b += txt(266, 573, 'KM2:T1→FR:L3、T2→FR:L2、T3→FR:L1', { size: 10.5, weight: 600, color: MUTED });   // 右端与上一行对齐（≈470），避开 x=490 回线
 
 // FR 热继电器主回路元件
 b += frBlock([c1, c2, c3], 580, 640);
