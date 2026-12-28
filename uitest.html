@@ -574,8 +574,224 @@
     check('持久化：重载后器件从安全断电状态开始，不恢复合闸/吸合', s2.devices.QF1.closed === false && s2.devices.QF2.closed === false && s2.devices.KM1.energized === false && s2.devices.SB2.pressed === false && s2.devices.FR.tripped === false, JSON.stringify(s2.devices));
     const d2 = frame2.contentDocument;
     check('持久化：重载后考场模式 UI 生效（无参考层、自动按钮禁用）', d2.querySelectorAll('#layer-ref .ref-wire').length === 0 && d2.getElementById('btn-auto').disabled === true && d2.getElementById('app').dataset.mode === 'exam', JSON.stringify({ ref: d2.querySelectorAll('#layer-ref .ref-wire').length, autoDisabled: d2.getElementById('btn-auto').disabled }));
+
   } catch (err) {
     results.push({ name: '测试流程异常', pass: false, detail: (err && err.stack ? err.stack : String(err)) });
+  }
+  /* 手机端专项独立 try/catch：不受上方桌面旧用例中断影响 */
+  try {
+    /* ---------- 11. 手机端专项（390×844 视口 iframe，触控状态机） ---------- */
+    {
+      try { localStorage.removeItem(KEY); } catch (e) {}
+      const mFrame = await new Promise((resolve, reject) => {
+        const f = document.createElement('iframe');
+        f.id = 'stage-m'; f.title = '手机端专项测试舞台';
+        f.style.cssText = 'position:absolute;left:-12000px;top:0;width:390px;height:844px;border:0';
+        const timer = setTimeout(() => reject(new Error('手机 iframe 加载超时')), 9000);
+        f.onload = () => { clearTimeout(timer); resolve(f); };
+        f.src = 'index.html?m=uitest&t=' + Math.random().toString(36).slice(2);
+        document.body.appendChild(f);
+      });
+      const mW = mFrame.contentWindow;
+      let mApi = null;
+      for (let i = 0; i < 200 && !mApi; i++) { mApi = mW.__elecSim; if (!mApi) await sleep(25); }
+      if (!mApi) throw new Error('手机 iframe __elecSim 未就绪');
+      const mD = mFrame.contentDocument;
+      await sleep(220);
+      const mBoard = mD.getElementById('board');
+      const mState = () => mApi.getState();
+      // 触控指针事件：统一派发到画布 SVG 上（端子命中由触点屏幕坐标判定），冒泡到画布帧 / window 的触控状态机
+      const mFire = (type, x, y, pid, buttons) => mBoard.dispatchEvent(new mW.PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: pid, pointerType: 'touch', isPrimary: pid === 11,
+        clientX: x, clientY: y, button: 0, buttons: buttons,
+      }));
+      const mTermCenter = (id) => {
+        const el = mD.querySelector('#layer-hits [data-terminal="' + id + '"]');
+        if (!el) throw new Error('手机端找不到端子热区 ' + id);
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      };
+      const mCenter = async (id) => { mApi.centerOnTerminal(id); await sleep(110); return mTermCenter(id); };
+      const mTap = async (pt, pid, hold, onDown) => {
+        mFire('pointerdown', pt.x, pt.y, pid, 1);
+        if (onDown) await onDown();
+        await sleep(hold == null ? 40 : hold);
+        mFire('pointerup', pt.x, pt.y, pid, 0);
+      };
+
+      // ① 手机布局与主界面骨架
+      const mDock = mD.getElementById('mobile-dock').getBoundingClientRect();
+      const mTaskbarDisplay = mW.getComputedStyle(mD.querySelector('.taskbar')).display;
+      const mChipText = mD.getElementById('m-task-chip').textContent.replace(/\s+/g, ' ').trim();
+      const mOverflowX = mD.documentElement.scrollWidth - mD.documentElement.clientWidth;
+      const mLay = mApi.mobileLayout();
+      check('手机端：390×844 判定为手机布局，底栏 / 科目胶囊生效且页面无横向溢出',
+        mApi.isMobile() === true && mLay.orient === 'portrait' && mLay.state === 'portrait' && mDock.width > 0 && mDock.height > 0 && mDock.bottom <= 844 && mTaskbarDisplay === 'none' && /K31-04/.test(mChipText) && mOverflowX <= 0,
+        JSON.stringify({ isMobile: mApi.isMobile(), orient: mLay.orient, state: mLay.state, dock: [mDock.left, mDock.top, mDock.width, mDock.height], taskbar: mTaskbarDisplay, chip: mChipText, overflowX: mOverflowX }));
+      const mBs0 = mApi.boardScale(), mK0 = mApi.overlayK();
+      const mKWant = Math.max(0.9, Math.min(4, 1 / mBs0));
+      check('手机端：浮层缩放系数按 1/boardScale 补偿并夹在 [0.9, 4]',
+        mBs0 > 0 && Math.abs(mK0 - mKWant) < 0.01 && mK0 >= 0.9 && mK0 <= 4,
+        JSON.stringify({ boardScale: mBs0, overlayK: mK0, want: mKWant }));
+
+      // ② 轻点端子接线：PWR:L1 → QF1:L1
+      const mP1 = await mCenter('PWR:L1');
+      let mPressDown = null, mTouchDown = null;
+      await mTap(mP1, 11, 40, async () => {
+        await sleep(50);
+        mPressDown = mD.getElementById('mobile-press');
+        mTouchDown = Object.assign({ hidden: mPressDown.hidden, text: mPressDown.textContent }, mApi.touchState());
+      });
+      await sleep(70);
+      let mS = mState();
+      const mCtxFirst = mApi.mobileCtx();
+      check('手机端：轻点端子时显示按压浮标，抬起后设为起点（触控复位）',
+        mTouchDown && mTouchDown.hidden === false && /^PWR:L1(\s|$)/.test(mTouchDown.text) && mTouchDown.mode === 'tap' && mTouchDown.pointers === 1 &&
+        mS.pendingTerminal === 'PWR:L1' && mS.wires.length === 0 && mApi.touchState().mode === 'idle' && mApi.touchState().pointers === 0 && mCtxFirst.shown === true && /PWR:L1/.test(mCtxFirst.text),
+        JSON.stringify({ down: mTouchDown, pending: mS.pendingTerminal, wires: mS.wires.length, touch: mApi.touchState(), ctx: mCtxFirst }));
+      const mP2 = await mCenter('QF1:L1');
+      await mTap(mP2, 11, 40);
+      await sleep(90);
+      mS = mState();
+      const mWireKey = mS.wires.length === 1 ? [mS.wires[0].from, mS.wires[0].to].sort().join('>') : '';
+      check('手机端：轻点第二个端子完成接线并复位触控状态',
+        mS.wires.length === 1 && mWireKey === ['PWR:L1', 'QF1:L1'].sort().join('>') && mS.pendingTerminal == null && mApi.touchState().mode === 'idle' && mApi.touchState().pointers === 0 && mApi.mobileCtx().shown === false && mApi.mobileCandidates().shown === false,
+        JSON.stringify({ wires: mS.wires.map(w => w.from + '>' + w.to), pending: mS.pendingTerminal, touch: mApi.touchState(), ctx: mApi.mobileCtx(), chips: mApi.mobileCandidates() }));
+
+      // ③ 长按说明（学习模式）：450ms 前不显示，到阈值后显示端子说明，松手不接线
+      const mLp = await mCenter('KM1:13');
+      const mWiresBeforeLp = mState().wires.length;
+      mFire('pointerdown', mLp.x, mLp.y, 11, 1);
+      await sleep(250);
+      const mLpEarly = { tipHidden: mD.getElementById('mobile-longtip').hidden, pressHidden: mD.getElementById('mobile-press').hidden, longShown: mApi.touchState().longShown, mode: mApi.touchState().mode };
+      await sleep(320);
+      const mLpTipEl = mD.getElementById('mobile-longtip');
+      const mLpTitleEl = mLpTipEl.querySelector('.lt-title');
+      const mLpLate = { tipHidden: mLpTipEl.hidden, title: mLpTitleEl ? mLpTitleEl.textContent : '', text: mLpTipEl.textContent.replace(/\s+/g, ' ').trim(), pressHidden: mD.getElementById('mobile-press').hidden, longShown: mApi.touchState().longShown };
+      check('手机端：长按未到 450ms 不显示说明，到阈值后显示端子说明并收起按压浮标',
+        mLpEarly.tipHidden === true && mLpEarly.longShown === false && mLpEarly.pressHidden === false && mLpEarly.mode === 'tap' &&
+        mLpLate.tipHidden === false && mLpLate.title === 'KM1:13' && /^KM1:13/.test(mLpLate.text) && mLpLate.pressHidden === true && mLpLate.longShown === true,
+        JSON.stringify({ early: mLpEarly, late: mLpLate }));
+      mFire('pointerup', mLp.x, mLp.y, 11, 0);
+      await sleep(70);
+      mS = mState();
+      check('手机端：长按看说明后松手不接线，浮层收起',
+        mS.pendingTerminal == null && mS.wires.length === mWiresBeforeLp && mD.getElementById('mobile-longtip').hidden === true && mD.getElementById('mobile-press').hidden === true && mApi.touchState().mode === 'idle' && mApi.touchState().pointers === 0,
+        JSON.stringify({ pending: mS.pendingTerminal, wires: mS.wires.length, tipHidden: mD.getElementById('mobile-longtip').hidden, touch: mApi.touchState() }));
+
+      // ④ 考场模式：按压浮标与长按说明仅显示端子号；密集端子处单击弹只含端子号的候选 chips，松手不猜测
+      mD.querySelector('.mode-btn[data-mode="exam"]').click();
+      await sleep(120);
+      const mEpt = await mCenter('KM1:13');
+      mFire('pointerdown', mEpt.x, mEpt.y, 11, 1);
+      await sleep(140);
+      const mPressExam = mD.getElementById('mobile-press');
+      const mExamEarly = { pressHidden: mPressExam.hidden, pressText: mPressExam.textContent, tipHidden: mD.getElementById('mobile-longtip').hidden };
+      await sleep(420);
+      const mTipExam = mD.getElementById('mobile-longtip');
+      const mExamLate = { tipHidden: mTipExam.hidden, text: mTipExam.textContent.replace(/\s+/g, ' ').trim(), pressHidden: mPressExam.hidden, longShown: mApi.touchState().longShown };
+      mFire('pointerup', mEpt.x, mEpt.y, 11, 0);
+      await sleep(70);
+      check('手机端（考场）：按压浮标与长按说明仅显示端子号，不含教学说明',
+        mExamEarly.pressHidden === false && mExamEarly.pressText === 'KM1:13' && mExamEarly.tipHidden === true &&
+        mExamLate.tipHidden === false && mExamLate.text === 'KM1:13' && mExamLate.pressHidden === true && mExamLate.longShown === true &&
+        mState().pendingTerminal == null && mD.getElementById('app').dataset.mode === 'exam',
+        JSON.stringify({ early: mExamEarly, late: mExamLate, pending: mState().pendingTerminal, mode: mD.getElementById('app').dataset.mode }));
+
+      const mPL2 = await mCenter('PWR:L2');
+      const mPL1 = mTermCenter('PWR:L1'), mPL3 = mTermCenter('PWR:L3');
+      const mMid = { x: (mPL1.x + mPL2.x) / 2, y: (mPL1.y + mPL2.y) / 2 };
+      const mMidHit = mApi.hitTest(mMid.x, mMid.y);
+      mFire('pointerdown', mMid.x, mMid.y, 11, 1);
+      await sleep(50);
+      const mCandBox = mD.getElementById('mobile-candidates');
+      const mChipItems = Array.from(mCandBox.querySelectorAll('.m-cand')).map(b => b.textContent.trim());
+      const mChipsDown = { shown: !mCandBox.hidden, items: mChipItems, pressHidden: mD.getElementById('mobile-press').hidden, mode: mApi.touchState().mode };
+      mFire('pointerup', mMid.x, mMid.y, 11, 0);
+      await sleep(60);
+      const mChipsUp = Object.assign({}, mApi.mobileCandidates(), { touch: mApi.touchState(), pending: mState().pendingTerminal });
+      check('手机端（考场）：密集端子处单击不猜测，弹出仅含端子号的候选 chips 并在松手后保留',
+        mMidHit.cands.length >= 2 && mChipsDown.shown === true && mChipsDown.items.length >= 2 && mChipsDown.items.every(t => /^PWR:L\d$/.test(t)) && mChipsDown.pressHidden === true && mChipsDown.mode === 'ambig' &&
+        mChipsUp.shown === true && mChipsUp.touch.ambigOpen === true && mChipsUp.touch.mode === 'idle' && mChipsUp.touch.pointers === 0 && mChipsUp.pending == null,
+        JSON.stringify({ hit: mMidHit, down: mChipsDown, up: mChipsUp, ctx: mApi.mobileCtx() }));
+      const mChipEl = mCandBox.querySelector('.m-cand[data-terminal="PWR:L1"]');
+      if (mChipEl) mChipEl.dispatchEvent(new mW.PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 13, pointerType: 'touch', isPrimary: true, clientX: mMid.x, clientY: mMid.y, button: 0, buttons: 1 }));
+      await sleep(70);
+      mS = mState();
+      const mChipPick = { pending: mS.pendingTerminal, chips: mApi.mobileCandidates(), touch: mApi.touchState(), ctx: mApi.mobileCtx() };
+      check('手机端（考场）：点选候选 chip 确认起点并收起 chips',
+        mChipPick.pending === 'PWR:L1' && mChipPick.chips.shown === false && mChipPick.touch.ambigOpen === false && mChipPick.touch.mode === 'idle' && mChipPick.touch.pointers === 0 && mChipPick.ctx.shown === true && /^起点 PWR:L1$/.test(mChipPick.ctx.text),
+        JSON.stringify(mChipPick));
+      mD.getElementById('m-ctx-cancel').click();
+      await sleep(60);
+
+      // ⑤ 单指平移与双指捏合
+      const mFr = mD.getElementById('canvas-frame').getBoundingClientRect();
+      let mBlank = null;
+      for (let iy = 0.08; iy < 0.72 && !mBlank; iy += 0.06) {
+        for (let ix = 0.08; ix < 0.52; ix += 0.06) {
+          const x = Math.round((mFr.left + mFr.width * ix) * 10) / 10, y = Math.round((mFr.top + mFr.height * iy) * 10) / 10;
+          const h = mApi.hitTest(x, y);
+          if (h.cands.length || h.wire) continue;
+          if (mD.elementFromPoint(x, y) === mBoard) { mBlank = { x: x, y: y }; break; }
+        }
+      }
+      if (!mBlank) throw new Error('找不到可用于平移的空白画布点');
+      const mView0 = mApi.boardView();
+      mFire('pointerdown', mBlank.x, mBlank.y, 11, 1);
+      await sleep(20);
+      let mModeDuring = '';
+      for (let i = 1; i <= 6; i++) {
+        mFire('pointermove', mBlank.x - i * 9, mBlank.y - i * 7, 11, 1);
+        await sleep(18);
+        if (i === 3) mModeDuring = mApi.touchState().mode;
+      }
+      const mView1 = mApi.boardView();
+      const mPanState = mApi.touchState();
+      mFire('pointerup', mBlank.x - 54, mBlank.y - 42, 11, 0);
+      await sleep(70);
+      const mView2 = mApi.boardView();
+      const mPanDx = mView1.cx - mView0.cx, mPanDy = mView1.cy - mView0.cy;
+      check('手机端：单指在空白画布拖动进入平移并移动画布，抬起后复位',
+        mModeDuring === 'pan' && mPanState.mode === 'pan' && mPanState.pointers === 1 && (Math.abs(mPanDx) > 1 || Math.abs(mPanDy) > 1) &&
+        Math.abs(mView2.cx - mView1.cx) < 0.01 && Math.abs(mView2.cy - mView1.cy) < 0.01 && mApi.touchState().mode === 'idle' && mApi.touchState().pointers === 0 && mState().pendingTerminal == null,
+        JSON.stringify({ blank: mBlank, modeAt3: mModeDuring, panState: mPanState, v0: { cx: mView0.cx, cy: mView0.cy }, v1: { cx: mView1.cx, cy: mView1.cy }, v2: { cx: mView2.cx, cy: mView2.cy }, touch: mApi.touchState() }));
+
+      const mF1a = { x: mBlank.x, y: mBlank.y };
+      const mF2a = { x: Math.min(mFr.right - 30, mBlank.x + 64), y: Math.min(mFr.bottom - 30, mBlank.y + 26) };
+      const mF1b = { x: Math.max(mFr.left + 12, mF1a.x - 34), y: Math.max(mFr.top + 12, mF1a.y - 14) };
+      const mF2b = { x: Math.min(mFr.right - 12, mF2a.x + 46), y: Math.min(mFr.bottom - 12, mF2a.y + 18) };
+      const mViewP0 = mApi.boardView();
+      mFire('pointerdown', mF1a.x, mF1a.y, 11, 1);
+      await sleep(25);
+      const mBefore2 = mApi.touchState();
+      mFire('pointerdown', mF2a.x, mF2a.y, 12, 1);
+      await sleep(30);
+      const mPinch0 = mApi.touchState();
+      for (let i = 1; i <= 4; i++) {
+        const a = { x: mF1a.x + (mF1b.x - mF1a.x) * i / 4, y: mF1a.y + (mF1b.y - mF1a.y) * i / 4 };
+        const b = { x: mF2a.x + (mF2b.x - mF2a.x) * i / 4, y: mF2a.y + (mF2b.y - mF2a.y) * i / 4 };
+        mFire('pointermove', a.x, a.y, 11, 1); await sleep(16);
+        mFire('pointermove', b.x, b.y, 12, 1); await sleep(16);
+      }
+      const mViewP1 = mApi.boardView();
+      const mPinchMid = mApi.touchState();
+      mFire('pointerup', mF1b.x, mF1b.y, 11, 0);
+      await sleep(30);
+      const mAfterOne = { touch: mApi.touchState(), z: mApi.boardView().z };
+      mFire('pointerup', mF2b.x, mF2b.y, 12, 0);
+      await sleep(70);
+      const mPinchEnd = { touch: mApi.touchState(), z: mApi.boardView().z };
+      check('手机端：双指捏合进入缩放（两指分开画布放大），抬手后手势完全复位',
+        mBefore2.mode === 'tap' && mBefore2.pointers === 1 && mPinch0.mode === 'pinch' && mPinch0.pointers === 2 &&
+        mViewP1.z > mViewP0.z + 0.05 && mPinchMid.mode === 'pinch' && mPinchMid.pointers === 2 &&
+        mAfterOne.touch.mode === 'pan' && mAfterOne.touch.pointers === 1 &&
+        mPinchEnd.touch.mode === 'idle' && mPinchEnd.touch.pointers === 0 && Math.abs(mPinchEnd.z - mViewP1.z) < 0.01 &&
+        mState().pendingTerminal == null && mState().wires.length === 1,
+        JSON.stringify({ before2: mBefore2, pinch0: mPinch0, z0: mViewP0.z, z1: mViewP1.z, mid: mPinchMid, afterOne: mAfterOne, end: mPinchEnd, pending: mState().pendingTerminal, wires: mState().wires.length }));
+    }
+  } catch (err) {
+    results.push({ name: '手机端专项异常', pass: false, detail: (err && err.stack ? err.stack : String(err)) });
   }
   finish();
 })();

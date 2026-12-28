@@ -72,6 +72,48 @@ const refLightboxStage = $('ref-lightbox-stage');
 const refLightboxCanvas = $('ref-lightbox-canvas');
 const refZoomLabel = $('ref-zoom-label');
 
+// 手机端外壳节点（桌面端默认隐藏，由 layoutMobileShell 按断点搬迁节点）
+const sidebarEl = $('sidebar');
+const mobileCtx = $('mobile-ctx');
+const mCtxText = $('m-ctx-text');
+const mCtxBack = $('m-ctx-back');
+const mCtxCancel = $('m-ctx-cancel');
+const mCtxDelete = $('m-ctx-delete');
+const mBtnPanelDock = $('m-btn-panel-dock');
+const mBtnPanelRail = $('m-btn-panel-rail');
+const mPanelBadgeDock = $('m-panel-badge-dock');
+const mPanelBadgeRail = $('m-panel-badge-rail');
+const mTaskChip = $('m-task-chip');
+const mTaskNum = $('m-task-num');
+const mBtnRef = $('m-btn-ref');
+const mBtnMore = $('m-btn-more');
+const mMoreMenu = $('m-more-menu');
+const mTaskSheet = $('m-task-sheet');
+const mTaskList = $('m-task-list');
+const mTaskSheetClose = $('m-task-sheet-close');
+const mPress = $('mobile-press');
+const mCandidates = $('mobile-candidates');
+const mLongtip = $('mobile-longtip');
+const sideBackdrop = $('side-backdrop');
+const mSheetGrab = $('m-sheet-grab');
+const mSheetClose = $('m-sheet-close');
+const mSlots = {
+  ctx: $('m-slot-ctx'),
+  dockPalette: $('m-slot-dock-palette'),
+  dockUndo: $('m-slot-dock-undo'),
+  railPalette: $('m-slot-rail-palette'),
+  railUndo: $('m-slot-rail-undo'),
+  railRedo: $('m-slot-rail-redo'),
+  railFit: $('m-slot-rail-fit'),
+  railCheck: $('m-slot-rail-check'),
+  moreAuto: $('m-slot-more-auto'),
+  moreRef: $('m-slot-more-ref'),
+  moreClear: $('m-slot-more-clear'),
+  moreExport: $('m-slot-more-export'),
+  moreImport: $('m-slot-more-import'),
+  moreRedo: $('m-slot-more-redo'),
+};
+
 /* ------------------------------------------------------------------ */
 /* 运行时状态                                                          */
 /* ------------------------------------------------------------------ */
@@ -116,6 +158,22 @@ const refView = { id: null, w: 0, h: 0, z: 1, fitZ: 1, x: 0, y: 0, open: false }
 let refLastFocus = null;
 let refDragging = null;
 
+// 手机端运行时状态（不写入 saveState 的 sideCollapsed）
+const MOBILE_BOARD_MQ = '(max-width: 768px), (pointer: coarse) and (max-height: 500px)';
+const MOBILE_ZOOM_MIN = 1;
+const MOBILE_ZOOM_MAX = 6;
+const MOBILE_WORK_SCALE = 0.70;     // 手机端默认工作倍率：目标屏幕缩放（CSS px / 画板单位）
+const MOBILE_WORK_CX = 0.28;        // 工作取景中心：电源 / 断路器区
+const MOBILE_WORK_CY = 0.20;
+let mobileSheetOpen = false;        // 侧栏抽屉是否展开（手机端运行时状态，不持久化）
+let mobileLayoutState = '';         // '' | 'desktop' | 'portrait' | 'landscape'
+let mobileLayoutActive = false;
+let mobileMoreOpen = false;
+let mobileTaskSheetOpen = false;
+let mobileLongpressTip = null;
+const mobileReloc = new Map();      // 搬迁节点 -> { parent, index } 原位置
+const mobileRelocList = [];
+
 /* ------------------------------------------------------------------ */
 /* 小工具                                                              */
 /* ------------------------------------------------------------------ */
@@ -159,12 +217,20 @@ const boardView = { z: 1, cx: 0, cy: 0 };
 let boardViewReady = false;
 let boardBase = { x: 0, y: 0, w: 2000, h: 1500, cx: 1000, cy: 750, x0: 0, y0: 0, x1: 2000, y1: 1500 };
 let boardPan = null;             // { pointerId, button, startX, startY, lastX, lastY, moved }
+let lastRenderedScale = 0;       // 上一次 renderBoardView 时的屏幕绝对倍率（CSS px / 画板单位）
 let spaceHeld = false;           // 空格按下：空格 + 左键拖拽平移
 let suppressBoardClickUntil = 0; // 平移结束后抑制一次 click，避免松手时误接线 / 误选
 let suppressBoardCtxUntil = 0;   // 右键拖拽平移结束后抑制一次 contextmenu，避免误删导线
 
 function isNarrowBoardLayout() {
   return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1100px)').matches;
+}
+// 手机端布局断点（与 style.css 的移动媒体查询完全一致）；独立于 1100px 的平板单列断点
+function isMobileBoardLayout() {
+  return typeof window.matchMedia === 'function' && window.matchMedia(MOBILE_BOARD_MQ).matches;
+}
+function zoomLimits() {
+  return isMobileBoardLayout() ? [MOBILE_ZOOM_MIN, MOBILE_ZOOM_MAX] : [BOARD_ZOOM_MIN, BOARD_ZOOM_MAX];
 }
 // 画板可见内容区（fitCrop 用于裁掉顶部标题条 / 底部多余留白，让默认适配一屏的比例更大）
 function boardContentRect() {
@@ -181,7 +247,8 @@ function computeBoardBase() {
   const cw = c.x1 - c.x0, ch = c.y1 - c.y0;
   const mx = (c.x0 + c.x1) / 2, my = (c.y0 + c.y1) / 2;
   let vw = cw, vh = ch;
-  if (!isNarrowBoardLayout()) {
+  // 桌面端与手机端都按画布帧实际宽高比「包含」内容区，手机端竖屏不再保留内容区自身比例，避免上下大片留白
+  if (isMobileBoardLayout() || !isNarrowBoardLayout()) {
     const fw = canvasFrame.clientWidth, fh = canvasFrame.clientHeight;
     if (fw > 0 && fh > 0) {
       const ar = fw / fh;
@@ -194,6 +261,12 @@ function clampBoardCenter() {
   const x0 = boardBase.x0, x1 = boardBase.x1, y0 = boardBase.y0, y1 = boardBase.y1;
   const vw = boardBase.w / boardView.z, vh = boardBase.h / boardView.z;
   const cx0 = (x0 + x1) / 2, cy0 = (y0 + y1) / 2;
+  if (isMobileBoardLayout()) {
+    // 手机端任何倍率仅把中心钳在内容区内：取消 z<=1 强制居中，双指捏合跨越 z=1 不再跳回中心
+    boardView.cx = clamp(boardView.cx, x0, x1);
+    boardView.cy = clamp(boardView.cy, y0, y1);
+    return;
+  }
   // 适配一屏（≤100%）始终居中；放大后只要求视口中心仍在内容区内，
   // 允许视口向内容边缘外适当延伸——这样以光标为中心缩放时，任何内容点（含边缘端子）缩放前后都保持不动
   if (boardView.z <= 1 + 1e-6) { boardView.cx = cx0; boardView.cy = cy0; return; }
@@ -201,10 +274,11 @@ function clampBoardCenter() {
   boardView.cy = clamp(boardView.cy, y0, y1);
 }
 function updateZoomLabel() {
+  const [zmin, zmax] = zoomLimits();
   const pct = Math.round(boardView.z * 100);
   if (zoomLabel) zoomLabel.textContent = pct + '%';
-  if (btnZoomOut) btnZoomOut.disabled = boardView.z <= BOARD_ZOOM_MIN + 0.001;
-  if (btnZoomIn) btnZoomIn.disabled = boardView.z >= BOARD_ZOOM_MAX - 0.001;
+  if (btnZoomOut) btnZoomOut.disabled = boardView.z <= zmin + 0.001;
+  if (btnZoomIn) btnZoomIn.disabled = boardView.z >= zmax - 0.001;
 }
 function renderBoardView() {
   if (!BOARD) return;
@@ -213,14 +287,47 @@ function renderBoardView() {
   const vx = boardView.cx - vw / 2, vy = boardView.cy - vh / 2;
   boardEl.setAttribute('viewBox', vx.toFixed(2) + ' ' + vy.toFixed(2) + ' ' + vw.toFixed(2) + ' ' + vh.toFixed(2));
   updateZoomLabel();
+  refreshMobileCtxBack();
+  syncOverlayScreenScale();
+  lastRenderedScale = boardScale();
 }
-// reset=true 时回到「适配一屏」（100%）；否则保留当前倍率与中心，仅按新尺寸重算基准视口
-function syncBoardView(reset = false) {
+// 手机端默认工作倍率：以 boardScale ≈ 0.70 对准电源 / 断路器区（cx≈0.28W, cy≈0.20H）
+function setMobileWorkView() {
+  const c = boardContentRect();
+  const W = c.x1 - c.x0, H = c.y1 - c.y0;
+  const fw = canvasFrame.clientWidth;
+  const baseScale = fw > 0 && boardBase.w > 0 ? fw / boardBase.w : 0;
+  const z = baseScale > 0 ? clamp(MOBILE_WORK_SCALE / baseScale, MOBILE_ZOOM_MIN, MOBILE_ZOOM_MAX) : MOBILE_ZOOM_MIN;
+  boardView.z = z;
+  boardView.cx = clamp(c.x0 + W * MOBILE_WORK_CX, c.x0, c.x1);
+  boardView.cy = clamp(c.y0 + H * MOBILE_WORK_CY, c.y0, c.y1);
+  boardViewReady = true;
+}
+// reset=true：桌面端回到「适配一屏」（100%），手机端进入默认工作倍率（切科 / 跨断点进入手机布局）；
+// reset=false：按新尺寸重算基准视口。手机端传 { preserveScale: true }（旋转 / 地址栏显隐）时，
+// 按变化前的 boardScale 反推 z，保持取景中心与屏幕绝对缩放不漂移。
+function syncBoardView(reset = false, opts = {}) {
   if (!BOARD) return;
+  const mobile = isMobileBoardLayout();
+  const fw = canvasFrame.clientWidth;
+  // 旋转 / 地址栏显隐时画布帧已先改变尺寸，实时 CTM 不再代表旋转前的屏幕倍率；
+  // 这里用上一次渲染时记录的绝对倍率反推 z，保证取景中心与屏幕倍率不漂移
+  const prevScale = opts.preserveScale && lastRenderedScale > 0 ? lastRenderedScale : (boardViewReady && fw > 0 ? boardScale() : 0);
+  const prevCx = boardView.cx, prevCy = boardView.cy;
   boardBase = computeBoardBase();
   if (reset || !boardViewReady) {
-    boardView.z = 1; boardView.cx = boardBase.cx; boardView.cy = boardBase.cy; boardViewReady = true;
+    if (mobile) {
+      setMobileWorkView();
+    } else {
+      boardView.z = 1; boardView.cx = boardBase.cx; boardView.cy = boardBase.cy; boardViewReady = true;
+    }
+  } else if (mobile && opts.preserveScale && prevScale > 0 && fw > 0 && boardBase.w > 0) {
+    const z = clamp(prevScale * boardBase.w / fw, MOBILE_ZOOM_MIN, MOBILE_ZOOM_MAX);
+    boardView.z = z;
+    boardView.cx = prevCx; boardView.cy = prevCy;
   }
+  const [zmin, zmax] = zoomLimits();
+  boardView.z = clamp(boardView.z, zmin, zmax);
   renderBoardView();
 }
 function resetBoardView() {
@@ -245,7 +352,8 @@ function boardScale() {
 function zoomBoardAt(factor, clientX, clientY) {
   if (!BOARD) return;
   const z0 = boardView.z;
-  const z1 = clamp(z0 * factor, BOARD_ZOOM_MIN, BOARD_ZOOM_MAX);
+  const [zmin, zmax] = zoomLimits();
+  const z1 = clamp(z0 * factor, zmin, zmax);
   if (Math.abs(z1 - z0) < 1e-4) { updateZoomLabel(); return; }
   const anchor = (clientX == null || clientY == null) ? null : clientToBoard(clientX, clientY);
   if (anchor) {
@@ -638,7 +746,7 @@ function renderWiresLayer() {
     const isLive = live.has(w.id);
     const cls = 'wire' + (isLive ? ' is-live' : '') + (selected ? ' is-selected' : '');
     return '<g class="' + cls + '" data-wire-id="' + esc(w.id) + '">'
-      + (selected ? '<path class="wire-select-halo" d="' + d + '"/>' : '')
+      + (selected ? '<path class="wire-select-halo" d="' + d + '" style="stroke-width:' + (11 * overlayK()).toFixed(2) + 'px"/>' : '')
       + halos.map(hd => '<path class="wire-jump-halo" d="' + hd + '"/>').join('')
       + '<path class="wire-casing" d="' + d + '"/>'
       + (isLive ? '<path class="wire-glow" d="' + d + '" stroke="' + c.glow + '"/>' : '')
@@ -690,9 +798,18 @@ function getFaultPoints(fault) {
   return pts.slice(0, 2);
 }
 
+// 手机端浮层（电位光晕 / 起点环 / 故障红圈 / 选中 halo）按 1/boardScale() 放大，保持屏幕尺寸恒定；
+// 桌面端固定为 1（不改变既有像素观感）
+function overlayK() {
+  if (!isMobileBoardLayout()) return 1;
+  return clamp(1 / boardScale(), 0.9, 4);
+}
+
 function renderOverlay() {
   let html = '';
   const sim = state.sim;
+  const k = overlayK();
+  const f = (n) => (n * k).toFixed(2);
 
   // 学习模式：端子电位光晕
   if (!isExam() && sim && sim.nodePotentials && !sim.shortCircuit) {
@@ -702,7 +819,7 @@ function renderOverlay() {
       if (pot.sources && pot.sources.length > 1) continue;
       const col = PHASE_COLOR[pot.phase];
       if (!col) continue;
-      html += '<circle class="pot-halo" cx="' + t.x + '" cy="' + t.y + '" r="12.5" fill="none" stroke="' + col + '" stroke-width="1.9" opacity="0.78"/>';
+      html += '<circle class="pot-halo" cx="' + t.x + '" cy="' + t.y + '" r="' + f(12.5) + '" fill="none" stroke="' + col + '" stroke-width="' + f(1.9) + '" opacity="0.78"/>';
     }
   }
 
@@ -710,8 +827,8 @@ function renderOverlay() {
   if (state.pendingTerminal && TERMINALS[state.pendingTerminal]) {
     const t = TERMINALS[state.pendingTerminal];
     html += '<g class="pending-terminal" data-pending="' + esc(t.id) + '">'
-      + '<circle class="pending-ring" cx="' + t.x + '" cy="' + t.y + '" r="14"/>'
-      + '<circle class="pending-core" cx="' + t.x + '" cy="' + t.y + '" r="4.6"/>'
+      + '<circle class="pending-ring" cx="' + t.x + '" cy="' + t.y + '" r="' + f(14) + '" style="stroke-width:' + f(2.4) + 'px"/>'
+      + '<circle class="pending-core" cx="' + t.x + '" cy="' + t.y + '" r="' + f(4.6) + '"/>'
       + '</g>';
   }
 
@@ -731,7 +848,7 @@ function renderOverlay() {
       const w = label.length * 12 + 22;
       html += '<g class="fault-marker">'
         + '<g transform="translate(' + px + ',' + py + ')">'
-        + '<circle class="fault-ring" r="21"/><path class="fault-cross" d="M -9 -9 L 9 9 M 9 -9 L -9 9"/>'
+        + '<circle class="fault-ring" r="' + f(21) + '" style="stroke-width:' + f(3.2) + 'px"/><path class="fault-cross" d="M -9 -9 L 9 9 M 9 -9 L -9 9" style="stroke-width:' + f(3) + 'px" transform="scale(' + k.toFixed(3) + ')"/>'
         + '</g>'
         + '<g transform="translate(' + tx + ',' + ly + ')">'
         + '<rect class="fault-label-bg" x="' + (-w / 2) + '" y="-10" width="' + w + '" height="20" rx="6"/>'
@@ -869,6 +986,8 @@ function renderTaskTabs() {
       + '<span class="task-name">' + esc(shortTitle) + '</span>'
       + '</button>';
   }).join('');
+  // 手机端科目列表（底部弹层）复用同一份页签标记：独立的容器与 id，不与顶栏 taskTabs 重复
+  if (mTaskList) mTaskList.innerHTML = '<div class="task-tabs" role="tablist" aria-label="实操科目">' + taskTabs.innerHTML + '</div>';
 }
 
 function updateTaskTabsState() {
@@ -879,6 +998,12 @@ function updateTaskTabsState() {
     btn.tabIndex = on ? 0 : -1;
     if (on) activeTab = btn;
   });
+  if (mTaskList) mTaskList.querySelectorAll('.task-tab').forEach(btn => {
+    const on = btn.dataset.task === state.taskId;
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    btn.tabIndex = on ? 0 : -1;
+  });
+  if (mTaskNum) mTaskNum.textContent = currentTask().badge;
   // 隐藏原生滚动条后，切换科目时把当前胶囊滚入可视区（仅横向最近滚动）
   if (activeTab && typeof activeTab.scrollIntoView === 'function') {
     try { activeTab.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch (err) { /* ignore */ }
@@ -1192,6 +1317,7 @@ function renderPanels() {
   renderRefPanel();
   wiresTabCount.textContent = String(currentWires().length);
   wiresTabCount.classList.toggle('has-errors', !!(state.checkResult && !state.checkResult.result.passed));
+  renderMobileBadges();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1218,6 +1344,7 @@ function renderStatus() {
     statusPending.textContent = '未选择起点';
   }
   statusCount.textContent = wires.length + ' 根导线';
+  renderMobileCtx();
 }
 
 function renderToolbarState() {
@@ -1274,7 +1401,7 @@ function armToastTimer(el, duration) {
     el._toastRemoveTimer = setTimeout(() => { el._toastRemoveTimer = null; if (el.parentNode) el.remove(); }, TOAST_LEAVE_MS);
   }, duration);
 }
-function toast(message, type = 'info', duration = 2400) {
+function toast(message, type = 'info', duration = 2400, action = null) {
   const icons = { info: 'ℹ', success: '✓', warn: '!', error: '✕' };
   if (!toastStack) return;
   const text = String(message ?? '');
@@ -1283,9 +1410,12 @@ function toast(message, type = 'info', duration = 2400) {
   if (toastHistory.length > 80) toastHistory.splice(0, toastHistory.length - 80);
   // 仍在显示的条目（正在淡出的 is-leaving 条目不占名额）
   const active = () => Array.from(toastStack.children).filter(el => !el.classList.contains('is-leaving'));
-  // ① 同文案去重：同一条提示仍在显示时不新增条目，只重置停留计时
+  // ① 同文案去重：同一条提示仍在显示时不新增条目，只重置停留计时；若这次带了操作按钮（如「撤销」），替换旧条目以便按钮生效
   const sameMsg = Array.from(toastStack.children).find(el => el.dataset.toastMsg === text);
-  if (sameMsg && !sameMsg.classList.contains('is-leaving')) { armToastTimer(sameMsg, duration); return; }
+  if (sameMsg && !sameMsg.classList.contains('is-leaving')) {
+    if (!action || sameMsg.querySelector('.toast-action')) { armToastTimer(sameMsg, duration); return; }
+    removeToast(sameMsg);
+  }
   // ② 同类型替换：同类提示只留最新一条（如连续点击端子 / 重复操作），不再纵向堆叠
   active().forEach(el => { if (el.dataset.toastType === kind) removeToast(el); });
   // ③ 数量上限：按「仍在显示」的条数统计，超出时优先淘汰低优先级里最旧的一条，保护 error / warn 不被瞬时顶掉
@@ -1308,7 +1438,17 @@ function toast(message, type = 'info', duration = 2400) {
   el.className = 'toast type-' + kind;
   el.dataset.toastType = kind;
   el.dataset.toastMsg = text;
-  el.innerHTML = '<span class="toast-ico">' + icons[kind] + '</span><span class="toast-msg">' + esc(text) + '</span>';
+  el.innerHTML = '<span class="toast-ico">' + icons[kind] + '</span><span class="toast-msg">' + esc(text) + '</span>'
+    + (action && action.label ? '<button type="button" class="toast-action">' + esc(action.label) + '</button>' : '');
+  if (action && action.label && typeof action.onClick === 'function') {
+    const btn = el.querySelector('.toast-action');
+    if (btn) btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      removeToast(el);
+      try { action.onClick(); } catch (err) { console.warn('[electrician-sim] Toast 操作失败。', err); }
+    });
+  }
   toastStack.appendChild(el);
   armToastTimer(el, duration);
 }
@@ -1567,9 +1707,27 @@ function deleteWire(id, opts = {}) {
   const idx = wires.findIndex(w => w.id === id);
   if (idx < 0) return;
   if (state.selectedWireId === id) state.selectedWireId = null;
+  const wire = wires[idx];
   const next = wires.filter(w => w.id !== id);
   commitWires(next, { history: true });
-  if (opts.toast !== false) toast('已删除第 ' + (idx + 1) + ' 根导线', 'success', 1800);
+  if (opts.toast !== false) {
+    const msg = '已删除第 ' + (idx + 1) + ' 根导线';
+    if (isMobileBoardLayout()) {
+      // 手机端误触概率更高：删除后给一条带「撤销」按钮的提示，按原位置与原导线 id 恢复
+      toast(msg, 'success', 3600, {
+        label: '撤销',
+        onClick: () => {
+          if (currentWires().some(x => x.id === wire.id)) return;
+          const restored = cloneWires(currentWires());
+          restored.splice(Math.min(idx, restored.length), 0, { id: wire.id, from: wire.from, to: wire.to, color: wire.color });
+          commitWires(restored, { history: false });
+          toast('已恢复被删除的导线', 'info', 1600);
+        },
+      });
+    } else {
+      toast(msg, 'success', 1800);
+    }
+  }
 }
 
 function handleTerminalClick(id) {
@@ -1805,6 +1963,8 @@ function runCheck() {
   renderAllDynamic();
   if (result.passed) toast('检查通过：' + result.score + ' 分，拓扑与线色全部正确', 'success', 3400);
   else toast('检查未通过：' + result.score + ' 分，请查看「检查结果」', 'warn', 3200);
+  // 手机端：抽屉默认收起，检查后自动展开并切到「检查结果」，分数立刻可见
+  if (isMobileBoardLayout()) openMobileSheet('check');
 }
 
 /* ------------------------------------------------------------------ */
@@ -1831,6 +1991,7 @@ function startTimer() {
 function switchTask(id) {
   if (!TASKS.some(t => t.id === id) || id === state.taskId) return;
   clearToasts();
+  closeMobileTransient();
   state.taskId = id;
   state.pendingTerminal = null;
   state.hoverTerminal = null;
@@ -1856,12 +2017,14 @@ function setMode(mode) {
   if (mode !== 'learning' && mode !== 'exam') return;
   if (mode === state.mode) return;
   clearToasts(); // 切模式前先清空旧提示，防止学习模式的提示残留进考场
+  closeMobileTransient();
   state.mode = mode;
   state.pendingTerminal = null;
   state.hoverTerminal = null;
   if (mode === 'exam') state.showRef = false;
   state.checkExpanded = mode === 'learning' && !!state.checkResult;
   hideTooltipOnly();
+  cancelMobileTouch('mode');
   saveState();
   renderAllDynamic();
   toast(
@@ -2010,6 +2173,8 @@ function onComponentsClick(e) {
 function onComponentsPointerDown(e) {
   const btn = e.target.closest ? e.target.closest('.pushbutton') : null;
   if (!btn) return;
+  // 触控（手机端）的按压由独立触控状态机统一接管：避免第二指落下捏合或靠近端子按到时误触发
+  if (e.pointerType === 'touch') return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   e.preventDefault();
   activePointerButton = btn.dataset.button;
@@ -2059,6 +2224,12 @@ function onGlobalKeyDown(e) {
     else if (k === '1') { e.preventDefault(); refResetZoom(); }
     return; // 灯箱打开时屏蔽画布快捷键（Delete / Ctrl+Z 等）
   }
+  if (e.key === 'Escape' && isMobileBoardLayout()) {
+    if (mobileMoreOpen) { e.preventDefault(); setMobileMore(false); return; }
+    if (mobileTaskSheetOpen) { e.preventDefault(); setMobileTaskSheet(false); return; }
+    if (mobileSheetOpen) { e.preventDefault(); closeMobileSheet(); return; }
+    if (mCandidates && !mCandidates.hidden) { e.preventDefault(); hideCandidates(true); return; }
+  }
   const t = e.target;
   const tag = (t && t.tagName ? t.tagName : '').toLowerCase();
   const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable);
@@ -2096,6 +2267,819 @@ function onGlobalKeyDown(e) {
 
 function onGlobalKeyUp(e) {
   if (e.key === ' ' || e.code === 'Space') spaceHeld = false;
+}
+
+/* ------------------------------------------------------------------ */
+/* 手机端外壳：断点切换、节点搬迁、抽屉、情境条、拇指区 / 双轨、菜单      */
+/* ------------------------------------------------------------------ */
+function isMobileLandscape() {
+  return !!(isMobileBoardLayout() && window.innerWidth > window.innerHeight
+    && (window.innerHeight <= 500 || (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 768px)').matches)));
+}
+
+// 手机端把原桌面工具栏里的节点按断点 appendChild 到新容器（复用同一节点，不克隆 ID）
+function mobileTargets(orient) {
+  const land = orient === 'landscape';
+  return [
+    [palette, land ? mSlots.railPalette : mSlots.dockPalette],
+    [btnUndo, land ? mSlots.railUndo : mSlots.dockUndo],
+    [btnRedo, land ? mSlots.railRedo : mSlots.moreRedo],
+    [btnZoomFit, land ? mSlots.railFit : mSlots.ctx],
+    [btnCheck, land ? mSlots.railCheck : mSlots.ctx],
+    [btnAuto, mSlots.moreAuto],
+    [btnRef, mSlots.moreRef],
+    [btnClear, mSlots.moreClear],
+    [btnExport, mSlots.moreExport],
+    [btnImport, mSlots.moreImport],
+  ];
+}
+function placeMobileNode(node, slot, movedNodes) {
+  if (!node || !slot) return;
+  if (!mobileReloc.has(node)) mobileReloc.set(node, { parent: node.parentNode, next: node.nextSibling });
+  if (node.parentNode === slot) return;
+  slot.appendChild(node);
+  movedNodes.push(node);
+}
+function restoreMobileNodes(movedNodes) {
+  for (const [node, rec] of mobileReloc) {
+    if (rec.parent && node.parentNode !== rec.parent) {
+      const ref = rec.next && rec.next.parentNode === rec.parent ? rec.next : null;
+      rec.parent.insertBefore(node, ref);
+      movedNodes.push(node);
+    }
+  }
+  mobileReloc.clear();
+}
+
+// 断点 / 朝向判定：仅在状态变化（或 force）时搬迁节点并写 data-morient
+// 返回 { changed, breakpointChanged, prevState, mobile, state }
+function syncMobileLayout(force = false) {
+  const mobile = isMobileBoardLayout();
+  const orient = mobile && isMobileLandscape() ? 'landscape' : 'portrait';
+  const nextState = mobile ? orient : 'desktop';
+  const prevState = mobileLayoutState;
+  const changed = nextState !== prevState;
+  if (!changed && !force) return { changed: false, breakpointChanged: false, prevState, mobile, state: nextState };
+  const breakpointChanged = mobile !== mobileLayoutActive;
+  if (btnZoomFit && !btnZoomFit.dataset.fullLabel) btnZoomFit.dataset.fullLabel = btnZoomFit.textContent;
+  if (btnCheck && !btnCheck.dataset.fullHtml) btnCheck.dataset.fullHtml = btnCheck.innerHTML;
+  const focused = document.activeElement;
+  const movedNodes = [];
+  mobileLayoutState = nextState;
+  mobileLayoutActive = mobile;
+  appEl.dataset.morient = orient;
+  if (mobile) {
+    for (const [node, slot] of mobileTargets(orient)) placeMobileNode(node, slot, movedNodes);
+    // 手机端按钮文案精简为「全图」「检查」（回桌面时还原）
+    if (btnZoomFit.textContent.trim() !== '全图') btnZoomFit.textContent = '全图';
+    if (btnCheck.dataset.mLabel !== '1') { btnCheck.textContent = '检查'; btnCheck.dataset.mLabel = '1'; }
+  } else {
+    restoreMobileNodes(movedNodes);
+    if (btnZoomFit.dataset.fullLabel) btnZoomFit.textContent = btnZoomFit.dataset.fullLabel;
+    if (btnCheck.dataset.fullHtml && btnCheck.dataset.mLabel === '1') { btnCheck.innerHTML = btnCheck.dataset.fullHtml; btnCheck.dataset.mLabel = '0'; }
+    setMobileMore(false);
+    setMobileTaskSheet(false);
+    closeMobileSheet(true);
+    cancelMobileTouch('layout');
+  }
+  // 跨断点搬迁时若焦点落在被搬走的节点上，搬迁后恢复焦点（不滚动页面）
+  if (focused && focused !== document.body && movedNodes.some(n => n === focused || (n.contains && n.contains(focused)))) {
+    try { focused.focus({ preventScroll: true }); } catch (err) { /* ignore */ }
+  }
+  syncTopShellHeight();
+  return { changed, breakpointChanged, prevState, mobile, state: nextState };
+}
+
+function renderMobileBadges() {
+  const n = String(currentWires().length);
+  const err = !!(state.checkResult && !state.checkResult.result.passed);
+  for (const b of [mPanelBadgeDock, mPanelBadgeRail]) {
+    if (!b) continue;
+    b.textContent = n;
+    b.classList.toggle('has-errors', err);
+  }
+}
+
+/* ---------------- 顶栏更多菜单 / 科目列表 ---------------- */
+function setMobileMore(open) {
+  const next = !!open && isMobileBoardLayout();
+  mobileMoreOpen = next;
+  if (mMoreMenu) mMoreMenu.hidden = !next;
+  if (mBtnMore) mBtnMore.setAttribute('aria-expanded', next ? 'true' : 'false');
+}
+function setMobileTaskSheet(open) {
+  const next = !!open && isMobileBoardLayout();
+  mobileTaskSheetOpen = next;
+  if (mTaskSheet) mTaskSheet.hidden = !next;
+  if (mTaskChip) mTaskChip.setAttribute('aria-expanded', next ? 'true' : 'false');
+  if (next) setMobileMore(false);
+}
+
+/* ---------------- 侧栏抽屉 ---------------- */
+const mSheetDrag = { dragging: false, startY: 0, dy: 0, pointerId: null, startT: 0 };
+
+function setMobileSheetChrome(open) {
+  if (sidebarEl) sidebarEl.classList.toggle('is-open', open);
+  if (sideBackdrop) sideBackdrop.hidden = !open;
+  if (mBtnPanelDock) mBtnPanelDock.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (mBtnPanelRail) mBtnPanelRail.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (appEl) appEl.classList.toggle('m-sheet-open', open);
+}
+function openMobileSheet(tab) {
+  if (!isMobileBoardLayout()) return;
+  if (tab && ['task', 'diag', 'check', 'wires', 'ref'].includes(tab)) state.sideTab = tab;
+  cancelMobileTouch('sheet');
+  setMobileMore(false);
+  setMobileTaskSheet(false);
+  if (mSheetDrag.dragging) { mSheetDrag.dragging = false; mSheetDrag.pointerId = null; }
+  if (sidebarEl) sidebarEl.style.transform = '';
+  mobileSheetOpen = true;
+  setMobileSheetChrome(true);
+  renderPanels();
+  // 抽屉打开时把当前页签滚入可视区（窄屏 5 个页签可横向滚动）
+  const on = sideTabs ? sideTabs.querySelector('.side-tab[aria-selected="true"]') : null;
+  if (on && typeof on.scrollIntoView === 'function') {
+    try { on.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch (err) { /* ignore */ }
+  }
+}
+function closeMobileSheet(silent) {
+  const was = mobileSheetOpen;
+  if (mSheetDrag.dragging) { mSheetDrag.dragging = false; mSheetDrag.pointerId = null; }
+  if (sidebarEl) sidebarEl.style.transform = '';
+  mobileSheetOpen = false;
+  setMobileSheetChrome(false);
+  if (!silent && was) { refreshMobileCtxBack(); }
+}
+function toggleMobileSheet(tab) {
+  if (mobileSheetOpen) closeMobileSheet();
+  else openMobileSheet(tab);
+}
+function onSheetGrabDown(e) {
+  if (!mobileSheetOpen || mobileLayoutState !== 'portrait') return;
+  mSheetDrag.dragging = true; mSheetDrag.pointerId = e.pointerId;
+  mSheetDrag.startY = e.clientY; mSheetDrag.dy = 0; mSheetDrag.startT = performance.now();
+  if (sidebarEl) sidebarEl.style.transition = 'none';
+  try { if (mSheetGrab.setPointerCapture) mSheetGrab.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  e.preventDefault();
+}
+function onSheetGrabMove(e) {
+  if (!mSheetDrag.dragging || e.pointerId !== mSheetDrag.pointerId) return;
+  const dy = Math.max(0, e.clientY - mSheetDrag.startY);
+  mSheetDrag.dy = dy;
+  if (sidebarEl) sidebarEl.style.transform = 'translateY(' + dy.toFixed(1) + 'px)';
+}
+function onSheetGrabUp(e) {
+  if (!mSheetDrag.dragging || (e.pointerId != null && e.pointerId !== mSheetDrag.pointerId)) return;
+  const dy = mSheetDrag.dy;
+  const dt = Math.max(1, performance.now() - mSheetDrag.startT);
+  mSheetDrag.dragging = false; mSheetDrag.pointerId = null;
+  if (sidebarEl) sidebarEl.style.transition = '';
+  const h = sidebarEl ? (sidebarEl.getBoundingClientRect().height || 400) : 400;
+  const velocity = dy / dt * 1000; // px/s
+  const shouldClose = e.type !== 'pointercancel' && (dy > Math.min(120, h * 0.24) || (dy > 36 && velocity > 650));
+  if (shouldClose) closeMobileSheet();
+  else if (sidebarEl) sidebarEl.style.transform = '';
+}
+
+/* ---------------- 情境条 / 浮层换算 ---------------- */
+function renderMobileCtx() {
+  if (!mobileCtx || !isMobileBoardLayout()) return;
+  const wires = currentWires();
+  const sel = wires.find(w => w.id === state.selectedWireId);
+  const pend = state.pendingTerminal && TERMINALS[state.pendingTerminal] ? state.pendingTerminal : null;
+  mCtxText.classList.toggle('is-active', !!(pend || sel));
+  if (pend) {
+    mCtxText.textContent = '起点 ' + pend;
+    mCtxCancel.textContent = '取消';
+    mCtxCancel.hidden = false;
+    mCtxDelete.hidden = true;
+    mCtxBack.hidden = terminalInViewport(pend);
+  } else if (sel) {
+    const idx = wires.findIndex(w => w.id === sel.id) + 1;
+    mCtxText.textContent = '#' + idx + ' ' + sel.from + ' → ' + sel.to;
+    mCtxCancel.textContent = '取消选中';
+    mCtxCancel.hidden = false;
+    mCtxDelete.hidden = false;
+    mCtxBack.hidden = true;
+  } else {
+    mCtxText.textContent = '未选起点 · ' + wires.length + ' 根导线';
+    mCtxCancel.textContent = '取消';
+    mCtxCancel.hidden = true;
+    mCtxDelete.hidden = true;
+    mCtxBack.hidden = true;
+  }
+  mobileCtx.classList.toggle('is-shown', !!(pend || sel));
+}
+function terminalInViewport(id) {
+  const t = TERMINALS[id];
+  if (!t) return false;
+  const ctm = boardEl.getScreenCTM ? boardEl.getScreenCTM() : null;
+  if (!ctm) return false;
+  const fr = canvasFrame.getBoundingClientRect();
+  if (!fr.width || !fr.height) return false;
+  const sx = ctm.a * t.x + ctm.c * t.y + ctm.e;
+  const sy = ctm.b * t.x + ctm.d * t.y + ctm.f;
+  const pad = 16;
+  const insetL = isMobileLandscape() ? 46 : 0, insetR = isMobileLandscape() ? 52 : 0;
+  return sx >= fr.left + insetL + pad && sx <= fr.right - insetR - pad && sy >= fr.top + pad && sy <= fr.bottom - pad;
+}
+function refreshMobileCtxBack() {
+  if (!mCtxBack) return;
+  if (!isMobileBoardLayout() || !state.pendingTerminal || !TERMINALS[state.pendingTerminal]) { mCtxBack.hidden = true; return; }
+  mCtxBack.hidden = terminalInViewport(state.pendingTerminal);
+}
+function centerBoardOnTerminal(id) {
+  const t = TERMINALS[id];
+  if (!t) return;
+  boardView.cx = clamp(t.x, boardBase.x0, boardBase.x1);
+  boardView.cy = clamp(t.y, boardBase.y0, boardBase.y1);
+  renderBoardView();
+}
+// 把取景中心移到某根导线的折线中点（导线清单点选后手机端回画布高亮）
+function focusBoardOnWire(id) {
+  const r = routeMap.get(id);
+  if (!r || !r.points || !r.points.length) return;
+  const m = midpointOfPolyline(r.points);
+  boardView.cx = clamp(m.x, boardBase.x0, boardBase.x1);
+  boardView.cy = clamp(m.y, boardBase.y0, boardBase.y1);
+  renderBoardView();
+}
+// 保持浮层元素屏幕尺寸恒定：只在手机端生效，桌面端 k 恒为 1（观感不变）
+function syncOverlayScreenScale() {
+  if (!layerOverlay) return;
+  const k = overlayK();
+  const f = (n) => (n * k).toFixed(2);
+  layerOverlay.querySelectorAll('.pot-halo').forEach(el => { el.setAttribute('r', f(12.5)); el.style.strokeWidth = f(1.9) + 'px'; });
+  const pr = layerOverlay.querySelector('.pending-ring');
+  if (pr) { pr.setAttribute('r', f(14)); pr.style.strokeWidth = f(2.4) + 'px'; }
+  const pc = layerOverlay.querySelector('.pending-core');
+  if (pc) pc.setAttribute('r', f(4.6));
+  const fr = layerOverlay.querySelector('.fault-ring');
+  if (fr) { fr.setAttribute('r', f(21)); fr.style.strokeWidth = f(3.2) + 'px'; }
+  const fc = layerOverlay.querySelector('.fault-cross');
+  if (fc) { fc.style.strokeWidth = f(3) + 'px'; fc.setAttribute('transform', 'scale(' + k.toFixed(3) + ')'); }
+  layerWires.querySelectorAll('.wire-select-halo').forEach(el => { el.style.strokeWidth = f(11) + 'px'; });
+}
+
+/* ---------------- 关闭所有手机端临时浮层 ---------------- */
+function closeMobileTransient() {
+  setMobileMore(false);
+  setMobileTaskSheet(false);
+  closeMobileSheet(true);
+}
+
+/* ------------------------------------------------------------------ */
+/* 手机端触控状态机：仅处理 pointerType === 'touch'（鼠标逻辑完全不动）   */
+/* idle → tap（点按候选 / 长按 / 滑动选端子 / 点动按压）→ pan（平移）     */
+/*                    ↘ ambig（密集候选 chips）  ↘ pinch（双指缩放平移） */
+/* ------------------------------------------------------------------ */
+const TOUCH_TERM_R = 24;        // 端子命中容差（屏幕 CSS px）
+const TOUCH_WIRE_R = 20;        // 导线命中容差（屏幕 CSS px）
+const TOUCH_AMBIG_DIFF = 4;     // 最近 / 次近端子屏幕距离差小于该值 → 不猜测，弹候选 chips
+const TOUCH_PAN_START = 10;     // 位移超过该值由点按候选转为平移
+const TOUCH_TERM_SLIDE = 28;    // 从端子起手时按压滑动的最大位移（超过则转平移）
+const TOUCH_LONGPRESS_MS = 450;
+
+const mTouch = {
+  mode: 'idle',            // idle | tap | ambig | pan | pinch | press
+  pointers: new Map(),     // pointerId -> { x, y }
+  pinchIds: [],            // 参与捏合的两根手指 id
+  tapPointerId: null,
+  startX: 0, startY: 0,
+  lastPanX: 0, lastPanY: 0,
+  hit: null,               // 起手命中分类
+  candId: null,            // 当前高亮候选端子
+  ambigOpen: false,        // 松手后候选 chips 是否仍展开等待点选
+  pressBtnId: null,        // 已按下的点动按钮 id
+  longTimer: null,
+  longShown: false,
+  lastMidX: 0, lastMidY: 0, lastDist: 0,
+};
+let mobilePreviewRaf = 0;
+
+function scheduleMobilePreview() {
+  if (mobilePreviewRaf) return;
+  const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+  mobilePreviewRaf = raf(() => { mobilePreviewRaf = 0; renderPreview(); });
+}
+function setMobileHover(id) {
+  const next = id && id !== state.pendingTerminal ? id : null;
+  if (state.hoverTerminal === next) return;
+  state.hoverTerminal = next;
+  scheduleMobilePreview();
+}
+function touchFramePoint(clientX, clientY) {
+  const fr = canvasFrame.getBoundingClientRect();
+  return { x: clientX - fr.left, y: clientY - fr.top, w: fr.width, h: fr.height };
+}
+function hideMobilePress() {
+  if (mPress) { mPress.hidden = true; mPress.textContent = ''; }
+}
+function showMobilePress(text, clientX, clientY) {
+  if (!mPress) return;
+  mPress.textContent = text;
+  mPress.hidden = false;
+  const p = touchFramePoint(clientX, clientY);
+  const w = mPress.offsetWidth || 90, h = mPress.offsetHeight || 28;
+  const x = clamp(p.x - w / 2, 6, Math.max(6, p.w - w - 6));
+  let y = p.y - 56 - h;
+  if (y < 6) y = p.y + 38;
+  mPress.style.left = x + 'px';
+  mPress.style.top = y + 'px';
+}
+function mobilePressLabel(id) {
+  const t = TERMINALS[id];
+  if (!t) return String(id || '');
+  return isExam() ? t.id : (t.id + ' ' + (t.name || ''));
+}
+function hideCandidates(clearOpen) {
+  if (mCandidates) { mCandidates.hidden = true; mCandidates.innerHTML = ''; delete mCandidates.dataset.ids; }
+  if (clearOpen) mTouch.ambigOpen = false;
+}
+function showMobileCandidates(list, clientX, clientY) {
+  if (!mCandidates) return;
+  // 候选 chips 只显示端子号（不露教学说明 / 参考接线）
+  mCandidates.innerHTML = list.map((c, i) =>
+    '<button type="button" class="m-cand' + (i === 0 ? ' is-hot' : '') + '" data-terminal="' + esc(c.id) + '" aria-label="候选端子 ' + esc(c.id) + '">' + esc(c.id) + '</button>'
+  ).join('');
+  mCandidates.dataset.ids = list.map(c => c.id).join(',');
+  mCandidates.hidden = false;
+  const p = touchFramePoint(clientX, clientY);
+  const w = mCandidates.offsetWidth || 180, h = mCandidates.offsetHeight || 40;
+  const x = clamp(p.x - w / 2, 6, Math.max(6, p.w - w - 6));
+  let y = p.y - 56 - h;
+  if (y < 6) y = p.y + 38;
+  mCandidates.style.left = x + 'px';
+  mCandidates.style.top = y + 'px';
+}
+function hideMobileLongtip() {
+  if (mLongtip) { mLongtip.hidden = true; mLongtip.innerHTML = ''; }
+}
+function showMobileLongtip(id, clientX, clientY) {
+  const t = TERMINALS[id];
+  if (!t || !mLongtip) return;
+  let html = '<span class="lt-title">' + esc(t.id) + '</span>';
+  if (!isExam()) html += '<span>' + esc(t.name || '') + (t.desc ? '：' + esc(t.desc) : '') + '</span>';
+  mLongtip.innerHTML = html;
+  mLongtip.hidden = false;
+  const p = touchFramePoint(clientX, clientY);
+  const w = mLongtip.offsetWidth || 230, h = mLongtip.offsetHeight || 58;
+  const x = clamp(p.x - w / 2, 8, Math.max(8, p.w - w - 8));
+  let y = p.y - h - 48;
+  if (y < 8) y = Math.min(p.y + 38, Math.max(8, p.h - h - 8));
+  mLongtip.style.left = x + 'px';
+  mLongtip.style.top = y + 'px';
+}
+function cancelLongpress() {
+  if (mTouch.longTimer) { clearTimeout(mTouch.longTimer); mTouch.longTimer = null; }
+}
+function armLongpress() {
+  cancelLongpress();
+  if (!mTouch.candId) return;
+  const x = mTouch.startX, y = mTouch.startY;
+  mTouch.longTimer = setTimeout(() => {
+    mTouch.longTimer = null;
+    if (mTouch.mode !== 'tap' || !mTouch.candId) return;
+    mTouch.longShown = true;
+    hideMobilePress();
+    hideCandidates(false);
+    showMobileLongtip(mTouch.candId, x, y);
+  }, TOUCH_LONGPRESS_MS);
+}
+function releaseMobilePressBtn() {
+  if (!mTouch.pressBtnId) return;
+  const id = mTouch.pressBtnId;
+  mTouch.pressBtnId = null;
+  setButtonPressed(id, false);
+}
+
+function distPointSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+  t = clamp(t, 0, 1);
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
+function mobileCtm() {
+  return boardEl.getScreenCTM ? boardEl.getScreenCTM() : null;
+}
+function mobileTerminalScreen(t, ctm) {
+  return { x: ctm.a * t.x + ctm.c * t.y + ctm.e, y: ctm.b * t.x + ctm.d * t.y + ctm.f };
+}
+// 线性扫描 TERMINAL_LIST（按屏幕距离），取容差内的全部候选并按距离排序
+function mobileTerminalCandsAt(clientX, clientY) {
+  const ctm = mobileCtm();
+  if (!ctm) return [];
+  const out = [];
+  for (const t of TERMINAL_LIST) {
+    const p = mobileTerminalScreen(t, ctm);
+    const d = Math.hypot(p.x - clientX, p.y - clientY);
+    if (d <= TOUCH_TERM_R) out.push({ id: t.id, d, sx: p.x, sy: p.y });
+  }
+  out.sort((a, b) => a.d - b.d || (a.id < b.id ? -1 : 1));
+  return out;
+}
+function mobileIsAmbig(cands) {
+  return cands.length >= 2 && (cands[1].d - cands[0].d) < TOUCH_AMBIG_DIFF;
+}
+function mobileAmbigSet(cands) {
+  const lim = cands[0].d + 10;
+  return cands.filter(c => c.d <= lim).slice(0, 3);
+}
+// 导线：routeMap 折线逐段求点到线段距离（屏幕 CSS px）
+function mobilePickWireAt(clientX, clientY) {
+  const ctm = mobileCtm();
+  if (!ctm) return null;
+  let best = null;
+  for (const [id, r] of routeMap) {
+    const pts = r && r.points;
+    if (!pts || pts.length < 2) continue;
+    let prev = mobileTerminalScreen(pts[0], ctm);
+    for (let i = 1; i < pts.length; i++) {
+      const cur = mobileTerminalScreen(pts[i], ctm);
+      const d = distPointSegment(clientX, clientY, prev.x, prev.y, cur.x, cur.y);
+      if (d <= TOUCH_WIRE_R && (!best || d < best.d)) best = { id, d };
+      prev = cur;
+    }
+  }
+  return best;
+}
+// 起手命中分类：端子（24px）优先于器件（按钮 / 断路器 / FR / 开关），器件优先于导线（20px），最后是空白
+function classifyMobileHit(e, clientX, clientY) {
+  const cands = mobileTerminalCandsAt(clientX, clientY);
+  if (cands.length) return { kind: 'terminal', cands };
+  const el = e.target && e.target.closest ? e.target : null;
+  if (el) {
+    const pb = el.closest('.pushbutton');
+    if (pb && pb.dataset.button) {
+      // 命中 .pushbutton 本体且距最近端子 > 12px（此处已确认 24px 内无端子）→ 点动按压
+      const r = pb.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) return { kind: 'press', id: pb.dataset.button };
+    }
+    const frStop = el.closest('.fr-stop'); if (frStop) return { kind: 'fr', action: 'stop' };
+    const frReset = el.closest('.fr-reset'); if (frReset) return { kind: 'fr', action: 'reset' };
+    const sw = el.closest('.switch-toggle'); if (sw && sw.dataset.switch) return { kind: 'switch', id: sw.dataset.switch };
+    const br = el.closest('.breaker'); if (br && br.dataset.comp) return { kind: 'breaker', id: br.dataset.comp };
+  }
+  const wire = mobilePickWireAt(clientX, clientY);
+  if (wire) return { kind: 'wire', id: wire.id };
+  return { kind: 'blank' };
+}
+
+function confirmMobileCandidate(id) {
+  if (!TERMINALS[id]) return;
+  cancelLongpress();
+  hideCandidates(true);
+  hideMobilePress();
+  hideMobileLongtip();
+  releaseMobilePressBtn();
+  mTouch.mode = 'idle';
+  suppressBoardClickUntil = performance.now() + 450;
+  handleTerminalClick(id);
+  refreshMobileCtxBack();
+}
+
+// 统一复位触控状态（打开抽屉 / 切科 / 切模式 / 跨断点 / 失焦时调用）
+function cancelMobileTouch(reason) {
+  cancelLongpress();
+  if (mTouch.pressBtnId) releaseMobilePressBtn();
+  mTouch.pointers.clear();
+  mTouch.mode = 'idle';
+  mTouch.hit = null;
+  mTouch.candId = null;
+  mTouch.longShown = false;
+  mTouch.pinchIds = [];
+  mTouch.tapPointerId = null;
+  hideMobilePress();
+  hideMobileLongtip();
+  if (reason !== 'keep-chips') hideCandidates(true);
+  if (state.hoverTerminal !== null && isMobileBoardLayout()) { state.hoverTerminal = null; scheduleMobilePreview(); }
+}
+
+function beginMobilePinch() {
+  const ids = [...mTouch.pointers.keys()];
+  if (ids.length < 2) return;
+  mTouch.mode = 'pinch';
+  mTouch.pinchIds = ids.slice(0, 2);
+  const a = mTouch.pointers.get(ids[0]), b = mTouch.pointers.get(ids[1]);
+  mTouch.lastMidX = (a.x + b.x) / 2; mTouch.lastMidY = (a.y + b.y) / 2;
+  mTouch.lastDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+}
+function beginMobilePan(clientX, clientY) {
+  mTouch.mode = 'pan';
+  mTouch.lastPanX = clientX; mTouch.lastPanY = clientY;
+  cancelLongpress();
+  hideMobilePress();
+  hideCandidates(true);
+  hideMobileLongtip();
+  setMobileHover(null);
+  clearHover();
+  canvasFrame.classList.add('is-panning');
+}
+function endMobileGesture() {
+  cancelLongpress();
+  if (mTouch.pressBtnId) releaseMobilePressBtn();
+  mTouch.pointers.clear();
+  mTouch.pinchIds = [];
+  mTouch.hit = null;
+  mTouch.candId = null;
+  mTouch.longShown = false;
+  mTouch.mode = 'idle';
+  canvasFrame.classList.remove('is-panning');
+}
+
+function onCanvasTouchDown(e) {
+  if (e.pointerType !== 'touch') return;
+  if (!isMobileBoardLayout()) return;
+  if (refView.open || !modal.hidden) return;
+  if (mobileSheetOpen || mobileTaskSheetOpen) return;
+  const target = e.target;
+  // 浮层交互（候选 chips / 长按说明 / 按压浮标 / Toast 及其操作按钮）不进入画布手势，保留原生点击
+  if (target && target.closest && target.closest('.m-candidates, .m-press, .m-longtip, .toast-stack')) return;
+  const id = e.pointerId;
+  if (mTouch.pointers.has(id)) return;
+  // 已有两根手指在捏合：第三指忽略（但阻止默认滚动）
+  if (mTouch.pointers.size >= 2) { e.preventDefault(); return; }
+  e.preventDefault();
+  if (mTouch.ambigOpen) hideCandidates(true);
+  mTouch.pointers.set(id, { x: e.clientX, y: e.clientY });
+  if (mTouch.pointers.size === 2) {
+    // 第二指落下：立即取消点按 / 长按 / 候选 chips / 点动按压，进入双指捏合
+    cancelLongpress();
+    hideMobilePress(); hideCandidates(true); hideMobileLongtip();
+    releaseMobilePressBtn();
+    clearHover();
+    setMobileHover(null);
+    mTouch.moved = true;
+    mTouch.candId = null;
+    mTouch.hit = null;
+    beginMobilePinch();
+    suppressBoardClickUntil = performance.now() + 600;
+    return;
+  }
+  // 第一根手指：开始新手势
+  mTouch.mode = 'tap';
+  mTouch.tapPointerId = id;
+  mTouch.startX = e.clientX; mTouch.startY = e.clientY;
+  mTouch.lastPanX = e.clientX; mTouch.lastPanY = e.clientY;
+  mTouch.longShown = false;
+  mTouch.candId = null;
+  mTouch.pressBtnId = null;
+  const hit = classifyMobileHit(e, e.clientX, e.clientY);
+  mTouch.hit = hit;
+  if (hit.kind === 'terminal') {
+    mTouch.candId = hit.cands[0].id;
+    if (mobileIsAmbig(hit.cands)) {
+      mTouch.mode = 'ambig';
+      setMobileHover(null);
+      hideMobilePress();
+      showMobileCandidates(mobileAmbigSet(hit.cands), e.clientX, e.clientY);
+    } else {
+      showMobilePress(mobilePressLabel(mTouch.candId), e.clientX, e.clientY);
+      setMobileHover(hit.candId);
+      armLongpress();
+    }
+  } else if (hit.kind === 'press') {
+    mTouch.mode = 'press';
+    mTouch.pressBtnId = hit.id;
+    setButtonPressed(hit.id, true);
+    const comp = COMPONENT_BY_ID[hit.id];
+    showMobilePress((comp && comp.name) || hit.id, e.clientX, e.clientY);
+  } else {
+    setMobileHover(null);
+  }
+}
+
+function onCanvasTouchMove(e) {
+  if (e.pointerType !== 'touch') return;
+  if (!mTouch.pointers.has(e.pointerId)) return;
+  const p = mTouch.pointers.get(e.pointerId);
+  p.x = e.clientX; p.y = e.clientY;
+
+  if (mTouch.mode === 'pinch') {
+    if (mTouch.pinchIds.length < 2) return;
+    const a = mTouch.pointers.get(mTouch.pinchIds[0]), b = mTouch.pointers.get(mTouch.pinchIds[1]);
+    if (!a || !b) return;
+    const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+    const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    const dx = midX - mTouch.lastMidX, dy = midY - mTouch.lastMidY;
+    // 先以双指中点为锚缩放，再按中点位移平移（与单指平移方向一致）
+    if (Math.abs(dist / mTouch.lastDist - 1) > 0.0015) zoomBoardAt(dist / mTouch.lastDist, midX, midY);
+    if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) panBoardByPx(dx, dy);
+    mTouch.lastMidX = midX; mTouch.lastMidY = midY; mTouch.lastDist = dist;
+    suppressBoardClickUntil = performance.now() + 600;
+    return;
+  }
+  if (mTouch.mode === 'press') {
+    // 点动按压期间锁定平移；手指滑出按钮外较多时也保持按下直到抬起 / 第二指落下
+    return;
+  }
+  if (mTouch.mode === 'pan') {
+    const dx = e.clientX - mTouch.lastPanX, dy = e.clientY - mTouch.lastPanY;
+    mTouch.lastPanX = e.clientX; mTouch.lastPanY = e.clientY;
+    if (dx || dy) panBoardByPx(dx, dy);
+    suppressBoardClickUntil = performance.now() + 500;
+    return;
+  }
+  if (mTouch.mode === 'tap') {
+    const dist = Math.hypot(e.clientX - mTouch.startX, e.clientY - mTouch.startY);
+    const hit = mTouch.hit;
+    if (hit && hit.kind === 'terminal') {
+      if (dist > TOUCH_TERM_SLIDE) { beginMobilePan(e.clientX, e.clientY); return; }
+      // 按压-滑动-松开选端子：微调（≤28px）时按当前位置实时更新候选
+      if (dist > 3) {
+        const cands = mobileTerminalCandsAt(e.clientX, e.clientY);
+        const nearest = cands.length ? cands[0] : null;
+        if (!nearest) { beginMobilePan(e.clientX, e.clientY); return; }
+        if (nearest.id !== mTouch.candId) {
+          cancelLongpress(); hideMobileLongtip();
+          mTouch.candId = nearest.id;
+          setMobileHover(nearest.id);
+          if (!mTouch.longShown) showMobilePress(mobilePressLabel(nearest.id), e.clientX, e.clientY);
+        } else if (mTouch.longShown) {
+          // 已显示长按说明后移动超过阈值则收起
+          if (dist > 14) { hideMobileLongtip(); mTouch.longShown = false; }
+        } else {
+          showMobilePress(mobilePressLabel(nearest.id), e.clientX, e.clientY);
+        }
+      } else if (mTouch.longShown) {
+        hideMobileLongtip(); mTouch.longShown = false;
+      }
+      return;
+    }
+    if (mTouch.mode === 'tap' && dist > TOUCH_PAN_START) beginMobilePan(e.clientX, e.clientY);
+    return;
+  }
+  if (mTouch.mode === 'ambig') {
+    const dist = Math.hypot(e.clientX - mTouch.startX, e.clientY - mTouch.startY);
+    if (dist > 14) beginMobilePan(e.clientX, e.clientY);
+    return;
+  }
+}
+
+function onCanvasTouchUp(e) {
+  if (e.pointerType !== 'touch') return;
+  if (!mTouch.pointers.has(e.pointerId)) return;
+  const cancelled = e.type === 'pointercancel' || e.type === 'lostpointercapture';
+  mTouch.pointers.delete(e.pointerId);
+
+  if (mTouch.mode === 'pinch') {
+    suppressBoardClickUntil = performance.now() + 600;
+    if (mTouch.pointers.size >= 1 && !cancelled) {
+      // 松一指后剩余手指重新基线化为「只能平移」，不再触发点按
+      const rest = [...mTouch.pointers.values()][0];
+      mTouch.pinchIds = [];
+      beginMobilePan(rest.x, rest.y);
+      mTouch.hit = null;
+      mTouch.candId = null;
+      return;
+    }
+    // 没有剩余手指或取消：结束整个手势
+    endMobileGesture();
+    return;
+  }
+  if (mTouch.pointers.size > 0) return; // 还有其他手指（不应出现，稳妥起见等全部抬起）
+  if (cancelled) { endMobileGesture(); hideMobilePress(); hideCandidates(true); hideMobileLongtip(); return; }
+
+  const mode = mTouch.mode;
+  const hit = mTouch.hit;
+  // 任何触控点按之后都吞掉一次合成 click，避免与鼠标逻辑（端子 / 导线 / 器件 click）双触发
+  suppressBoardClickUntil = performance.now() + 450;
+
+  if (mode === 'pan' || mode === 'press') {
+    endMobileGesture();
+    return;
+  }
+  if (mode === 'ambig') {
+    // 松手不猜测：保留候选 chips 等待点选，手势复位
+    hideMobilePress();
+    cancelLongpress();
+    mTouch.pointers.clear();
+    mTouch.mode = 'idle';
+    mTouch.hit = null;
+    mTouch.candId = null;
+    mTouch.ambigOpen = true;
+    return;
+  }
+  if (mode === 'tap') {
+    const longShown = mTouch.longShown;
+    const candId = mTouch.candId;
+    endMobileGesture();
+    hideMobilePress();
+    hideMobileLongtip();
+    if (longShown) return; // 长按看过说明后松手不接线
+    if (!hit) return;
+    if (hit.kind === 'terminal') {
+      if (candId) handleTerminalClick(candId);
+      else if (state.pendingTerminal || state.selectedWireId) { state.pendingTerminal = null; state.selectedWireId = null; renderAllDynamic(); }
+      return;
+    }
+    if (hit.kind === 'wire') { selectWire(hit.id); return; }
+    if (hit.kind === 'breaker') { toggleQF(hit.id); return; }
+    if (hit.kind === 'switch') { toggleSwitch(hit.id); return; }
+    if (hit.kind === 'fr') { pressFr(hit.action); return; }
+    // 空白处轻点：清除已选起点 / 选中导线（与桌面点击空白一致）
+    if (state.pendingTerminal || state.selectedWireId) { state.pendingTerminal = null; state.selectedWireId = null; renderAllDynamic(); }
+    return;
+  }
+  endMobileGesture();
+}
+
+/* ---------------- 手机端事件绑定 ---------------- */
+function bindMobileEvents() {
+  // 顶栏
+  if (mTaskChip) mTaskChip.addEventListener('click', () => { setMobileTaskSheet(!mobileTaskSheetOpen); });
+  if (mTaskSheetClose) mTaskSheetClose.addEventListener('click', () => setMobileTaskSheet(false));
+  if (mTaskSheet) mTaskSheet.addEventListener('click', (e) => { if (e.target === mTaskSheet) setMobileTaskSheet(false); });
+  if (mTaskList) mTaskList.addEventListener('click', (e) => {
+    const btn = e.target.closest ? e.target.closest('.task-tab') : null;
+    if (!btn) return;
+    setMobileTaskSheet(false);
+    if (btn.dataset.task !== state.taskId) switchTask(btn.dataset.task);
+  });
+  if (mBtnMore) mBtnMore.addEventListener('click', (e) => { e.stopPropagation(); setMobileMore(!mobileMoreOpen); });
+  if (mMoreMenu) mMoreMenu.addEventListener('click', (e) => {
+    // 点任何菜单项后收起菜单（按钮自身逻辑照常触发）
+    if (e.target.closest && e.target.closest('button')) setMobileMore(false);
+  });
+  if (mBtnRef) mBtnRef.addEventListener('click', () => { openRefLightbox(); });
+
+  // 情境条
+  if (mCtxCancel) mCtxCancel.addEventListener('click', () => { cancelMobileTouch('ctx'); clearSelection(); });
+  if (mCtxDelete) mCtxDelete.addEventListener('click', () => {
+    const id = state.selectedWireId;
+    if (id) deleteWire(id);
+  });
+  if (mCtxBack) mCtxBack.addEventListener('click', () => {
+    if (state.pendingTerminal) centerBoardOnTerminal(state.pendingTerminal);
+  });
+
+  // 面板开关 / 抽屉
+  if (mBtnPanelDock) mBtnPanelDock.addEventListener('click', () => toggleMobileSheet());
+  if (mBtnPanelRail) mBtnPanelRail.addEventListener('click', () => toggleMobileSheet());
+  if (mSheetClose) mSheetClose.addEventListener('click', () => closeMobileSheet());
+  if (sideBackdrop) sideBackdrop.addEventListener('click', () => closeMobileSheet());
+  if (mSheetGrab) {
+    mSheetGrab.addEventListener('pointerdown', onSheetGrabDown);
+    mSheetGrab.addEventListener('pointermove', onSheetGrabMove);
+    mSheetGrab.addEventListener('pointerup', onSheetGrabUp);
+    mSheetGrab.addEventListener('pointercancel', onSheetGrabUp);
+  }
+
+  // 候选 chips：点选确认（pointerdown 响应最快，同时阻止冒泡到画布手势）
+  if (mCandidates) {
+    mCandidates.addEventListener('pointerdown', (e) => {
+      const chip = e.target.closest ? e.target.closest('.m-cand') : null;
+      if (!chip) return;
+      e.preventDefault();
+      e.stopPropagation();
+      confirmMobileCandidate(chip.dataset.terminal);
+    });
+    mCandidates.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const chip = e.target.closest ? e.target.closest('.m-cand') : null;
+      if (!chip) return;
+      e.preventDefault();
+      confirmMobileCandidate(chip.dataset.terminal);
+    });
+  }
+
+  // 点击浮层以外区域：收起更多菜单 / 科目列表 / 候选 chips
+  document.addEventListener('pointerdown', (e) => {
+    const t = e.target;
+    const inEl = (sel) => !!(t && t.closest && t.closest(sel));
+    if (mobileMoreOpen && !inEl('#m-more-menu') && !inEl('#m-btn-more')) setMobileMore(false);
+    if (mobileTaskSheetOpen && !inEl('.m-task-sheet-card')) setMobileTaskSheet(false);
+    if (mCandidates && !mCandidates.hidden && !inEl('#mobile-candidates')) hideCandidates(true);
+  }, true);
+
+  // 画布触控（仅 pointerType === 'touch'）
+  canvasFrame.addEventListener('pointerdown', onCanvasTouchDown);
+  window.addEventListener('pointermove', onCanvasTouchMove);
+  window.addEventListener('pointerup', onCanvasTouchUp);
+  window.addEventListener('pointercancel', onCanvasTouchUp);
+  window.addEventListener('lostpointercapture', onCanvasTouchUp);
+  // 上下文菜单（长按）在画布上抑制
+  canvasFrame.addEventListener('contextmenu', (e) => {
+    if (isMobileBoardLayout()) { e.preventDefault(); }
+  });
+}
+
+/* ---------------- 画布帧 / 窗口尺寸变化 ---------------- */
+function onCanvasFrameResize() {
+  if (!BOARD) return;
+  if (!canvasFrame.clientWidth || !canvasFrame.clientHeight) return;
+  const info = syncMobileLayout();
+  if (info.breakpointChanged) {
+    // 跨手机断点：进入手机布局回到工作倍率；回桌面 / 平板保持原有逻辑
+    if (info.mobile) syncBoardView(true);
+    else syncBoardView(false);
+  } else if (info.mobile) {
+    // 手机端同断点内旋转 / 地址栏显隐：按旋转前绝对倍率反推 z，中心与倍率不漂移
+    syncBoardView(false, { preserveScale: true });
+  } else {
+    syncBoardView(false);
+  }
 }
 
 function bindEvents() {
@@ -2159,7 +3143,11 @@ function bindEvents() {
       return;
     }
     const item = e.target.closest ? e.target.closest('.wire-item[data-wire-id]') : null;
-    if (item) selectWire(item.dataset.wireId);
+    if (item) {
+      selectWire(item.dataset.wireId);
+      // 手机端：点选清单里的导线后自动收起抽屉、回到画布并把取景移到该导线中点（高亮可见）
+      if (isMobileBoardLayout()) { closeMobileSheet(); focusBoardOnWire(item.dataset.wireId); }
+    }
   });
   sideBody.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -2298,23 +3286,33 @@ function syncTopShellHeight() {
   const shell = document.querySelector('.top-shell');
   if (!shell) return;
   const h = Math.ceil(shell.getBoundingClientRect().height);
-  if (h > 0) document.documentElement.style.setProperty('--top-shell-h', h + 'px');
+  if (h > 0) {
+    document.documentElement.style.setProperty('--top-shell-h', h + 'px');
+    document.documentElement.style.setProperty('--m-top-h', h + 'px');
+  }
 }
 
 function init() {
   hydrateState();
   applyLayout();
+  syncMobileLayout(true); // 先按断点确定手机 / 桌面外壳并搬迁节点，再构建 SVG 与基准视口
   applySidebarState();
   buildStaticSvg();
   buildPalette();
   renderTaskTabs();
+  syncMobileLayout(true); // 先按断点确定手机 / 桌面外壳并搬迁节点，再计算顶栏高度与画布基准视口
   syncTopShellHeight();
   const shell = document.querySelector('.top-shell');
   if (shell && typeof ResizeObserver === 'function') new ResizeObserver(syncTopShellHeight).observe(shell);
-  // 画布帧尺寸变化（窗口缩放、侧栏收起/展开、跨 1100px 断点、地址栏显隐）后重算基准视口
-  if (canvasFrame && typeof ResizeObserver === 'function') new ResizeObserver(() => { if (BOARD) syncBoardView(false); }).observe(canvasFrame);
-  window.addEventListener('resize', () => { syncTopShellHeight(); if (BOARD) syncBoardView(false); });
+  // 画布帧尺寸变化（窗口缩放、侧栏收起/展开、跨断点、手机横竖屏旋转、地址栏显隐）后重算基准视口
+  if (canvasFrame && typeof ResizeObserver === 'function') new ResizeObserver(onCanvasFrameResize).observe(canvasFrame);
+  window.addEventListener('resize', () => {
+    syncMobileLayout();
+    syncTopShellHeight();
+    if (BOARD && canvasFrame.clientWidth && canvasFrame.clientHeight && !isMobileBoardLayout()) syncBoardView(false);
+  });
   bindEvents();
+  bindMobileEvents();
   resetTimer();
   startTimer();
   recomputeRoutes();
@@ -2424,6 +3422,37 @@ window.__elecSim = {
   setSideCollapsed: (flag) => setSideCollapsed(flag),
   toast: (m, t, d) => toast(m, t, d),
   clearToasts: () => clearToasts(),
+  // 手机端适配接口（只读 / 受控）：断点、抽屉、情境条、触控状态与几何命中
+  isMobile: () => isMobileBoardLayout(),
+  mobileLayout: () => ({
+    state: mobileLayoutState, orient: appEl.dataset.morient || '',
+    sheetOpen: mobileSheetOpen, moreOpen: mobileMoreOpen, taskSheetOpen: mobileTaskSheetOpen,
+    workScale: MOBILE_WORK_SCALE, zoomLimits: zoomLimits(), topH: getComputedStyle(document.documentElement).getPropertyValue('--m-top-h').trim(),
+  }),
+  openSheet: (tab) => openMobileSheet(tab),
+  closeSheet: () => closeMobileSheet(),
+  mobileCtx: () => ({
+    text: mCtxText ? mCtxText.textContent : '',
+    shown: mobileCtx ? mobileCtx.classList.contains('is-shown') : false,
+    back: mCtxBack ? !mCtxBack.hidden : false,
+    cancel: mCtxCancel ? mCtxCancel.textContent : '',
+    cancelHidden: mCtxCancel ? mCtxCancel.hidden : true,
+    delHidden: mCtxDelete ? mCtxDelete.hidden : true,
+  }),
+  touchState: () => ({
+    mode: mTouch.mode, pointers: mTouch.pointers.size, candId: mTouch.candId,
+    ambigOpen: mTouch.ambigOpen, pressBtnId: mTouch.pressBtnId, longShown: mTouch.longShown,
+  }),
+  mobileCandidates: () => (mCandidates && !mCandidates.hidden ? { ids: mCandidates.dataset.ids || '', shown: true } : { ids: '', shown: false }),
+  boardScale: () => boardScale(),
+  overlayK: () => overlayK(),
+  hitTest: (clientX, clientY) => {
+    const cands = mobileTerminalCandsAt(clientX, clientY);
+    const wire = mobilePickWireAt(clientX, clientY);
+    return { cands: cands.map(c => ({ id: c.id, d: Math.round(c.d * 10) / 10 })), wire: wire ? wire.id : null };
+  },
+  focusBoardOnWire: (id) => focusBoardOnWire(id),
+  centerOnTerminal: (id) => centerBoardOnTerminal(id),
 };
 
 init();
