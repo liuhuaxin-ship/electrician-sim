@@ -1,26 +1,27 @@
 // sim-engine.js — 基于图连通性 / 并查集的电工电路仿真引擎（纯函数核心，无 DOM 依赖）
-// 多科目：所有函数都接受「布局上下文 ctx」（端子表、电源映射）；缺省为 K31-04（components.js 默认导出）。
-import { TERMINALS, TERMINAL_LIST } from './components.js';
-
+// 多科目：所有函数都显式接受「布局上下文 ctx」（端子表、电源映射）；未传或传错一律抛错，不再静默回退默认科目。
 export const MAX_ITER = 12;
 export const SOURCE_TERMINALS = ['PWR:L1', 'PWR:L2', 'PWR:L3', 'PWR:N', 'PWR:PE'];
 export const PHASE_TERMINALS = { 'PWR:L1': 'L1', 'PWR:L2': 'L2', 'PWR:L3': 'L3' };
 export const LIVE_SOURCES = ['L1', 'L2', 'L3', 'N'];
 export const BREAKER_IDS = ['QF1', 'QF2', 'QF3', 'QF4', 'QF5'];
 
-/** 默认上下文：K31-04（与 components.js 默认导出一致） */
-export const DEFAULT_CTX = Object.freeze({
-  id: 'k31-04', kind: 'motor',
-  terminals: TERMINALS, terminalList: TERMINAL_LIST,
-  sourceKinds: Object.freeze({ 'PWR:L1': 'L1', 'PWR:L2': 'L2', 'PWR:L3': 'L3', 'PWR:PE': 'PE' }),
-});
+/** 额定电压等级：接触器线圈按 380V 两相控制设计；单相灯泡/镇流器/插座/SPD 等负载额定 220V */
+export const COIL_RATED_VOLTAGE = 380;
+export const LOAD_RATED_VOLTAGE = 220;
+/** 零-地混接故障类型常量（PE 保护线严禁与 N 工作零线短接或互换） */
+export const NPE_KIND = '零-地混接';
 
-/** 把 layout / { layout } / 空值 统一解析为上下文 */
+function isCtx(v) {
+  return !!(v && typeof v === 'object' && v.terminals && Array.isArray(v.terminalList) && v.sourceKinds
+    && typeof v.terminals === 'object' && typeof v.sourceKinds === 'object');
+}
+
+/** 把 layout / { layout } / ctx 解析为上下文；缺失或无效时明确抛错（不回退默认科目） */
 export function resolveCtx(input) {
-  if (!input) return DEFAULT_CTX;
-  if (input.terminals && input.terminalList && input.sourceKinds) return input;
-  if (input.layout && input.layout.terminals) return input.layout;
-  return DEFAULT_CTX;
+  if (isCtx(input)) return input;
+  if (input && isCtx(input.layout)) return input.layout;
+  throw new Error('resolveCtx: 缺少或无效的布局上下文（需传入 layout 或包含 terminals/terminalList/sourceKinds 的 ctx），拒绝回退默认科目');
 }
 
 /* ------------------------------------------------------------------ */
@@ -105,7 +106,7 @@ export function snapshotDevices(devices) {
 /**
  * 动态内部连接。返回 [{ a, b, kind:'passive', label }]。
  * km 参数允许引擎在迭代中传入“下一拍”的接触器状态，而不改动 devices。
- * ctx 决定端子表（缺省 K31-04）。
+ * ctx 决定端子表（必传：layout 或 ctx，缺失时抛错）。
  */
 export function getPassiveLinks(devices, kmOverride = null, ctxInput = null) {
   const ctx = resolveCtx(ctxInput);
@@ -189,12 +190,14 @@ export function getStaticLinks(ctxInput = null) {
 /* ------------------------------------------------------------------ */
 /* 图构建                                                              */
 /* ------------------------------------------------------------------ */
-function normalizeWires(wires, ctx = DEFAULT_CTX) {
+function normalizeWires(wires, ctxInput) {
+  const ctx = resolveCtx(ctxInput);
   const T = ctx.terminals;
   return (wires || []).filter(w => w && T[w.from] && T[w.to] && w.from !== w.to);
 }
 
-function buildGraph(wires, links, ctx = DEFAULT_CTX) {
+function buildGraph(wires, links, ctxInput) {
+  const ctx = resolveCtx(ctxInput);
   const dsu = new DSU(ctx.terminalList.map(t => t.id));
   for (const w of normalizeWires(wires, ctx)) dsu.union(w.from, w.to);
   for (const l of links) dsu.union(l.a, l.b);
@@ -230,32 +233,48 @@ export function voltageBetween(setA, setB) {
 /* ------------------------------------------------------------------ */
 /* 短路检测：仅导线 + 无源导通边，不含任何负载                          */
 /* ------------------------------------------------------------------ */
-function isShortGroup(srcs) {
-  if (!srcs || !srcs.size) return false;
+/** 由一组源类型判定故障种类：相间 / 相-零 / 相-保护线 / 零-地混接 */
+function faultKindsOf(srcs) {
+  const kinds = [];
+  if (!srcs || !srcs.size) return kinds;
   const phases = ['L1', 'L2', 'L3'].filter(p => srcs.has(p));
-  return phases.length >= 2 || (phases.length >= 1 && (srcs.has('N') || srcs.has('PE')));
+  const hasN = srcs.has('N'), hasPE = srcs.has('PE');
+  if (phases.length >= 2) kinds.push('相间短路');
+  if (phases.length >= 1 && hasN) kinds.push('相-零短路');
+  if (phases.length >= 1 && hasPE) kinds.push('相-保护线短路');
+  if (hasN && hasPE) kinds.push(NPE_KIND);
+  return kinds;
 }
 
-/** 在给定器件状态下是否仍存在短路（用于判断断开哪一只断路器可以清除故障） */
+/** 任一故障种类（含纯零-地混接）都算故障组 */
+function isShortGroup(srcs) {
+  return faultKindsOf(srcs).length > 0;
+}
+
+/** 是否含需要断路器跳闸的相线短路（相间 / 相-零 / 相-保护线）；纯零-地混接不跳闸，只报接线故障 */
+function hasPhaseShort(srcs) {
+  return faultKindsOf(srcs).some(k => k !== NPE_KIND);
+}
+
+/** 在给定器件状态下是否仍存在相线短路（用于判断断开哪一只断路器可以清除故障） */
 function hasShortWith(wires, devices, km, ctx) {
   const graph = buildGraph(normalizeWires(wires, ctx), getPassiveLinks(devices, km, ctx), ctx);
-  for (const srcs of graph.rootSources.values()) if (isShortGroup(srcs)) return true;
+  for (const srcs of graph.rootSources.values()) if (hasPhaseShort(srcs)) return true;
   return false;
 }
 
 function detectShorts(wires, links, graph, info = {}) {
-  const lctx = info.layoutCtx || DEFAULT_CTX;
+  const ctx = resolveCtx(graph.ctx || info.layoutCtx);
   const groups = graph.dsu.groups();
-  const validWires = normalizeWires(wires, lctx);
+  const validWires = normalizeWires(wires, ctx);
   const wireById = new Map(validWires.map(w => [w.id, w]));
   const pairKey = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
   const refPairs = new Set((info.referenceWires || []).map(w => pairKey(w.from, w.to)));
   const shorts = [];
-  for (const [root, members] of groups) {
-    const srcs = graph.rootSources.get(root);
-    if (!isShortGroup(srcs)) continue;
+  const markedRoots = new Set();
+
+  const buildEntry = (root, members, srcs, kinds, extra = {}) => {
     const phases = ['L1', 'L2', 'L3'].filter(p => srcs.has(p));
-    const hasN = srcs.has('N'), hasPE = srcs.has('PE');
     const memberSet = new Set(members);
     const allWireIds = validWires.filter(w => memberSet.has(w.from)).map(w => w.id);
     // 若调用方提供 referenceWires，则优先把“非参考导线”作为故障导线报告
@@ -265,26 +284,75 @@ function detectShorts(wires, links, graph, info = {}) {
     const involvedLinks = links.filter(l => memberSet.has(l.a) && memberSet.has(l.b));
     const userTerms = wirePairs.flatMap(w => [w.from, w.to]);
     const sourceTerms = graph.rootSourceTerms.get(root) || [];
-    const kinds = [];
-    if (phases.length >= 2) kinds.push('相间短路');
-    if (phases.length >= 1 && hasN) kinds.push('相-零短路');
-    if (phases.length >= 1 && hasPE) kinds.push('相-保护线短路');
-
-    // 跳闸目标：按 QF5→QF4→QF3→QF2→QF1 顺序，选第一只“单独断开即可清障”的闭合断路器；否则 QF1。
-    let trip = 'QF1';
-    if (info.devices) {
-      for (const qf of ['QF5', 'QF4', 'QF3', 'QF2', 'QF1']) {
-        if (!info.devices[qf] || !info.devices[qf].closed) continue;
-        const dTry = normalizeDevices(info.devices); dTry[qf].closed = false;
-        if (!hasShortWith(validWires, dTry, info.km, lctx)) { trip = qf; break; }
+    // 跳闸目标：仅相线短路才跳闸；纯零-地混接（trip=null）只报接线故障，不切断任何断路器。
+    // 按 QF5→QF4→QF3→QF2→QF1 顺序，选第一只“单独断开即可清障”的闭合断路器；否则 QF1。
+    let trip = null;
+    if (phases.length) {
+      trip = 'QF1';
+      if (info.devices) {
+        for (const qf of ['QF5', 'QF4', 'QF3', 'QF2', 'QF1']) {
+          if (!info.devices[qf] || !info.devices[qf].closed) continue;
+          const dTry = normalizeDevices(info.devices); dTry[qf].closed = false;
+          if (!hasShortWith(validWires, dTry, info.km, ctx)) { trip = qf; break; }
+        }
       }
     }
-    shorts.push({
+    return {
       root, sources: [...srcs], sourceTerms, kinds, wireIds, allWireIds, wirePairs,
-      links: involvedLinks, terminals: [...new Set([...userTerms, ...sourceTerms])], trip,
-    });
+      links: involvedLinks, terminals: [...new Set([...userTerms, ...sourceTerms, ...(extra.terminals || [])])], trip,
+      scope: extra.scope || 'group',
+    };
+  };
+
+  // 组级：同一 root 内源类型组合即故障（相间 / 相-零 / 相-保护线 / 零-地混接）
+  for (const [root, members] of groups) {
+    const srcs = graph.rootSources.get(root);
+    if (!isShortGroup(srcs)) continue;
+    shorts.push(buildEntry(root, members, srcs, faultKindsOf(srcs)));
+    markedRoots.add(root);
   }
-  shorts.sort((a, b) => (a.trip === 'QF1' ? 0 : 1) - (b.trip === 'QF1' ? 0 : 1));
+
+  // 终端级：零排与地排被导线短接、或插座 N/PE 互换时，N、PE 源未必并进同一 root
+  //（例如 PE 源单独接地排、零排只与地排相连而两排都没有源接入）。此时按端子性质补报「零-地混接」。
+  const rootByTerm = new Map();
+  for (const [root, members] of groups) for (const m of members) rootByTerm.set(m, root);
+  const npeRoots = new Set();
+  for (const t of ctx.terminalList) {
+    const root = rootByTerm.get(t.id);
+    if (root === undefined || markedRoots.has(root)) continue;
+    const srcs = graph.rootSources.get(root) || new Set();
+    if (t.kind === 'pe' || t.port === 'PE') {
+      // PE 端子所在节点混入了 N 源 → 零-地混接
+      if (srcs.has('N')) npeRoots.add(root);
+    } else if (t.port === 'N') {
+      // N 端子所在节点混入了 PE 源 → 零-地混接
+      if (srcs.has('PE')) npeRoots.add(root);
+    }
+  }
+  // 同一 root 内若既有 N 端子又有 PE 端子（如零排 N 与地排 PE 被一根导线短接，而两排均无源接入）
+  for (const [root, members] of groups) {
+    if (markedRoots.has(root) || npeRoots.has(root)) continue;
+    let hasNPort = false, hasPEPort = false;
+    for (const m of members) {
+      const t = ctx.terminals[m];
+      if (!t) continue;
+      if (t.kind === 'pe' || t.port === 'PE') hasPEPort = true;
+      else if (t.port === 'N') hasNPort = true;
+    }
+    if (hasNPort && hasPEPort) npeRoots.add(root);
+  }
+  for (const root of npeRoots) {
+    const members = groups.get(root) || [];
+    const srcs = graph.rootSources.get(root) || new Set();
+    const kinds = faultKindsOf(srcs);
+    if (!kinds.includes(NPE_KIND)) kinds.unshift(NPE_KIND);
+    const entry = buildEntry(root, members, srcs, kinds, { scope: 'npe' });
+    entry.trip = null;
+    shorts.push(entry);
+  }
+
+  const rank = (s) => (s.trip === 'QF1' ? 0 : s.trip ? 1 : 2);
+  shorts.sort((a, b) => rank(a) - rank(b));
   return shorts;
 }
 
@@ -307,6 +375,7 @@ export function simulate(devicesInput, wires, options = {}) {
   let iterations = 0, stable = false, oscillation = false;
   let finalGraph = null, finalLinks = null, finalCoils = null;
   let shortInfo = null, allShorts = [];
+  let race = null; // 双吸合竞态提示（互锁完好、两线圈同拍得电时先到优先由 KM1 吸合）
 
   for (let step = 1; step <= maxIter; step++) {
     iterations = step;
@@ -320,7 +389,24 @@ export function simulate(devicesInput, wires, options = {}) {
       break;
     }
     const coils = evaluateCoils(graph, ctx);
-    const next = { KM1: coils.KM1.active, KM2: coils.KM2.active };
+    let next = { KM1: coils.KM1.active, KM2: coils.KM2.active };
+    // 双吸合竞态：静止时同时按下 SB1、SB2，两线圈同拍得电。
+    // - 互锁完好：两只接触器不可能同时保持吸合（任一只吸合都会断开对方常闭），属同一时刻抢占的竞态，
+    //   按“先到优先”由 KM1 吸合、KM2 被互锁阻止，并给出竞态提示；
+    // - 互锁缺失/被旁路：两 KM 同时吸合时线圈仍能保持 → 不拦，交给下一拍主回路相间短路检测跳闸。
+    if (next.KM1 && next.KM2 && !(km.KM1 && km.KM2) && !race) {
+      const bothGraph = buildGraph(validWires, getPassiveLinks(devices, { KM1: true, KM2: true }, ctx), ctx);
+      const bothCoils = evaluateCoils(bothGraph, ctx);
+      const holdBoth = bothCoils.KM1.active && bothCoils.KM2.active;
+      if (!holdBoth) {
+        race = {
+          winner: 'KM1',
+          blocked: ['KM2'],
+          message: '竞态提示：SB1、SB2 在同一时刻按下（两线圈同拍得电）。互锁正常时两只接触器不能同时吸合，先到优先由 KM1 吸合、KM2 被 KM1 常闭 21-22 互锁阻止；请松开按钮后按需要单独操作 SB1（正转）或 SB2（反转）。',
+        };
+        next = { KM1: true, KM2: false };
+      }
+    }
     const same = next.KM1 === km.KM1 && next.KM2 === km.KM2;
     finalGraph = graph; finalLinks = links; finalCoils = coils;
     if (same) { stable = true; break; }
@@ -347,6 +433,8 @@ export function simulate(devicesInput, wires, options = {}) {
   const motor = evaluateMotor(graph, ctx);
   const meters = evaluateMeters(graph, motor, kmFinal, ctx);
   const loads = evaluateLoads(graph, ctx);
+  const diag = evaluateDiagnostics({ graph, ctx, coils, lamps, loads });
+  const warnings = diag.warnings;
   const liveInfo = evaluateLiveWires(validWires, graph);
   const nodePotentials = buildNodePotentials(graph, ctx);
 
@@ -357,7 +445,7 @@ export function simulate(devicesInput, wires, options = {}) {
   };
   if (fr.overload) fr.suggestTrip = true;
 
-  const messages = buildMessages({ ctx, devices, km: kmFinal, coils, lamps, meters, motor, loads, stable, oscillation, iterations, validWires, graph });
+  const messages = buildMessages({ ctx, devices, km: kmFinal, coils, lamps, meters, motor, loads, stable, oscillation, iterations, validWires, graph, race, warnings });
 
   return {
     ok: true,
@@ -367,6 +455,7 @@ export function simulate(devicesInput, wires, options = {}) {
     shortCircuit: false,
     fault: null,
     tripped: [],
+    race, warnings,
     devices: snapshotDevices({
       ...devices,
       KM1: { energized: kmFinal.KM1 }, KM2: { energized: kmFinal.KM2 },
@@ -378,21 +467,25 @@ export function simulate(devicesInput, wires, options = {}) {
 
 function stateKey(km) { return (km.KM1 ? '1' : '0') + (km.KM2 ? '1' : '0'); }
 
-function evaluateCoils(graph, ctx = DEFAULT_CTX) {
+function evaluateCoils(graph, ctxInput) {
+  const ctx = resolveCtx(ctxInput);
   const T = ctx.terminals;
   const out = {};
   for (const id of ['KM1', 'KM2']) {
     if (!T[id + ':A1'] || !T[id + ':A2']) {
-      out[id] = { active: false, voltage: 0, type: null, aSources: [], bSources: [] };
+      out[id] = { active: false, voltage: 0, type: null, rated: COIL_RATED_VOLTAGE, aSources: [], bSources: [] };
       continue;
     }
     const setA = sourcesOf(graph, id + ':A1'), setB = sourcesOf(graph, id + ':A2');
     const v = voltageBetween(setA, setB);
     const sameRoot = graph.dsu.find(id + ':A1') === graph.dsu.find(id + ':A2');
+    const voltage = sameRoot ? 0 : v.voltage;
     out[id] = {
-      active: !sameRoot && v.voltage > 0,
-      voltage: sameRoot ? 0 : v.voltage,
+      // 线圈额定 380V（两相控制）：仅 220V（L-N）时欠压不吸合
+      active: !sameRoot && voltage >= COIL_RATED_VOLTAGE,
+      voltage,
       type: sameRoot ? null : v.type,
+      rated: COIL_RATED_VOLTAGE,
       aSources: [...setA], bSources: [...setB],
     };
   }
@@ -406,7 +499,8 @@ function pairLoad(graph, ta, tb) {
   return { on: !sameRoot && v.voltage > 0, voltage: sameRoot ? 0 : v.voltage, type: sameRoot ? null : v.type };
 }
 
-function evaluateLamps(graph, ctx = DEFAULT_CTX) {
+function evaluateLamps(graph, ctxInput) {
+  const ctx = resolveCtx(ctxInput);
   const T = ctx.terminals;
   const out = {};
   for (const id of ['HL1', 'HL2']) {
@@ -429,7 +523,8 @@ function evaluateLamps(graph, ctx = DEFAULT_CTX) {
  * - SPD：电涌保护器 L-N 有电压且不同根 → 接入监视
  * - branches：各分支断路器（QF2..QF5）负载侧得电情况
  */
-function evaluateLoads(graph, ctx = DEFAULT_CTX) {
+function evaluateLoads(graph, ctxInput) {
+  const ctx = resolveCtx(ctxInput);
   const T = ctx.terminals;
   const out = { lamp: { lit: false, voltage: 0, type: null }, tube: { lit: false, voltage: 0, type: null }, ballast: { live: false, voltage: 0, type: null }, socket: { live: false, voltage: 0, type: null, peOk: false }, spd: { live: false, voltage: 0, type: null }, branches: {} };
   if (T['LAMP:L'] && T['LAMP:N']) { const r = pairLoad(graph, 'LAMP:L', 'LAMP:N'); out.lamp = { lit: r.on, voltage: r.voltage, type: r.type }; }
@@ -465,7 +560,8 @@ function evaluateLoads(graph, ctx = DEFAULT_CTX) {
  * 且二次侧 S1/S2 经电流表 Ak 的 1、2 端构成闭合回路时才有读数；开路或停机为 0。
  * 电流表线圈是负载，不作为无源导通边参与短路检测。
  */
-function evaluateMeters(graph, motor, km, ctx = DEFAULT_CTX) {
+function evaluateMeters(graph, motor, km, ctxInput) {
+  const ctx = resolveCtx(ctxInput);
   const T = ctx.terminals;
   const out = { A1: 0, A2: 0, A3: 0 };
   const reading = motor && motor.running ? Math.round((motor.current || 0) * 100) / 100 : 0;
@@ -491,7 +587,8 @@ function stoppedMotor() {
   };
 }
 
-function evaluateMotor(graph, ctx = DEFAULT_CTX) {
+function evaluateMotor(graph, ctxInput) {
+  const ctx = resolveCtx(ctxInput);
   const T = ctx.terminals;
   if (!T['M:U'] || !T['M:V'] || !T['M:W']) return stoppedMotor();
   const terminals = ['U', 'V', 'W'];
@@ -548,7 +645,79 @@ function evaluateLiveWires(wires, graph) {
   return { liveWireIds, wireSources };
 }
 
-function buildNodePotentials(graph, ctx = DEFAULT_CTX) {
+/**
+ * 电压等级与回线诊断（非短路路径）：
+ * - 接触器线圈（额定 380V 两相控制）：得 220V（L-N）→ 欠压警告，线圈不吸合；
+ * - 220V 单相负载（灯泡/镇流器/灯管/插座/SPD/指示灯）：两端出现 380V（L-L）→ 过压警告；0 < U < 220 → 欠压警告；
+ * - PE 被当作回线（一端接 PE、另一端接 L/N 而电压为 0）→ 明确诊断为违规接线，不再静默不动作。
+ */
+function evaluateDiagnostics({ graph, ctx, coils, lamps, loads }) {
+  const T = ctx.terminals;
+  const warnings = [];
+  const push = (w) => { if (w && !warnings.some(x => x.comp === w.comp && x.type === w.type)) warnings.push(w); };
+  const srcText = (set) => [...set].join('/') || '无电源';
+  const live = new Set(['L1', 'L2', 'L3', 'N']);
+
+  const checkPeReturn = (comp, setA, setB, sameRoot, voltage) => {
+    if (sameRoot || voltage !== 0) return null;
+    const aPE = setA.has('PE'), bPE = setB.has('PE');
+    const aLive = [...setA].some(s => live.has(s)), bLive = [...setB].some(s => live.has(s));
+    if (!((aPE && !bPE && bLive) || (bPE && !aPE && aLive))) return null;
+    const peSet = aPE ? setA : setB, workSet = aPE ? setB : setA;
+    return {
+      type: 'pe-return', comp, voltage: 0, rated: null,
+      message: 'PE 被当作回线（严禁）：' + comp + ' 的一端接工作电源 [' + srcText(workSet) + ']，另一端却接保护线 PE [' + srcText(peSet) + ']。PE 保护线只作接地保护、严禁作为工作回线，回路不能形成有效电压，' + comp + ' 不会动作；请把 PE 端改接回工作零线 N 或另一相，并恢复 PE 的独立接地。',
+    };
+  };
+
+  // 1) 接触器线圈（额定 380V）
+  for (const id of ['KM1', 'KM2']) {
+    if (!T[id + ':A1'] || !T[id + ':A2']) continue;
+    const c = coils[id];
+    const setA = new Set(c.aSources || []), setB = new Set(c.bSources || []);
+    const sameRoot = graph.dsu.find(id + ':A1') === graph.dsu.find(id + ':A2');
+    if (!sameRoot && c.voltage > 0 && c.voltage < COIL_RATED_VOLTAGE) {
+      push({
+        type: 'undervoltage', comp: id, voltage: c.voltage, rated: COIL_RATED_VOLTAGE,
+        message: '欠压警告：' + id + ' 线圈 A1-A2 当前仅 ' + c.voltage + 'V（' + c.type + '，A1 侧 [' + srcText(setA) + ']、A2 侧 [' + srcText(setB) + ']），低于线圈额定 ' + COIL_RATED_VOLTAGE + 'V（两相 L-L）。电压不足，线圈不能可靠吸合，' + id + ' 不会动作；请检查控制回路是否误取了 N 线，控制线圈应取两相 380V。',
+      });
+    }
+    push(checkPeReturn(id, setA, setB, sameRoot, c.voltage));
+  }
+
+  // 2) 220V 单相负载
+  const loadDefs = [];
+  if (T['LAMP:L'] && T['LAMP:N']) loadDefs.push(['LAMP', '灯泡 EL', 'LAMP:L', 'LAMP:N', loads.lamp]);
+  if (T['BALLAST:L'] && T['BALLAST:N']) loadDefs.push(['BALLAST', '镇流器', 'BALLAST:L', 'BALLAST:N', loads.ballast]);
+  if (T['TUBE:T1'] && T['TUBE:T2']) loadDefs.push(['TUBE', '日光灯管', 'TUBE:T1', 'TUBE:T2', loads.tube]);
+  if (T['XS:L'] && T['XS:N']) loadDefs.push(['XS', '三孔插座 XS', 'XS:L', 'XS:N', loads.socket]);
+  if (T['SPD:L'] && T['SPD:N']) loadDefs.push(['SPD', '电涌保护器 SPD', 'SPD:L', 'SPD:N', loads.spd]);
+  for (const id of ['HL1', 'HL2']) {
+    if (T[id + ':X1'] && T[id + ':X2'] && lamps && lamps[id]) loadDefs.push([id, '指示灯 ' + id, id + ':X1', id + ':X2', lamps[id]]);
+  }
+  for (const [id, label, ta, tb, r] of loadDefs) {
+    if (!r) continue;
+    const setA = sourcesOf(graph, ta), setB = sourcesOf(graph, tb);
+    const sameRoot = graph.dsu.find(ta) === graph.dsu.find(tb);
+    if (!sameRoot && r.voltage > LOAD_RATED_VOLTAGE) {
+      push({
+        type: 'overvoltage', comp: id, voltage: r.voltage, rated: LOAD_RATED_VOLTAGE,
+        message: '过压警告：' + label + ' 额定 ' + LOAD_RATED_VOLTAGE + 'V，当前两端实际电压 ' + r.voltage + 'V（' + r.type + '，' + ta + ' 侧 [' + srcText(setA) + ']、' + tb + ' 侧 [' + srcText(setB) + ']）。两根相线 L-L 380V 直接加在 220V 负载上，过压会烧毁器件，请改接为 L-N 220V。',
+      });
+    } else if (!sameRoot && r.voltage > 0 && r.voltage < LOAD_RATED_VOLTAGE) {
+      push({
+        type: 'undervoltage', comp: id, voltage: r.voltage, rated: LOAD_RATED_VOLTAGE,
+        message: '欠压警告：' + label + ' 额定 ' + LOAD_RATED_VOLTAGE + 'V，当前两端电压仅 ' + r.voltage + 'V（' + r.type + '），不能可靠工作。',
+      });
+    }
+    push(checkPeReturn(id, setA, setB, sameRoot, r.voltage));
+  }
+
+  return { warnings };
+}
+
+function buildNodePotentials(graph, ctxInput) {
+  const ctx = resolveCtx(ctxInput);
   const out = {};
   for (const t of ctx.terminalList) {
     const set = graph.rootSources.get(graph.dsu.find(t.id));
@@ -559,9 +728,12 @@ function buildNodePotentials(graph, ctx = DEFAULT_CTX) {
   return out;
 }
 
-function buildShortResult(devices, info, iterations, maxIter, allShorts = [], ctx = DEFAULT_CTX) {
+function buildShortResult(devices, info, iterations, maxIter, allShorts = [], ctxInput) {
+  const ctx = resolveCtx(ctxInput);
   const T = ctx.terminals;
-  const tripped = [...new Set([info, ...allShorts].map(s => s.trip))];
+  const entries = [info, ...allShorts];
+  // 仅相线短路会跳闸；纯零-地混接（trip=null）不切断断路器，只报接线故障
+  const tripped = [...new Set(entries.map(s => s.trip).filter(Boolean))];
   const sourceNames = info.sources.map(s => ({ L1: 'L1 相线', L2: 'L2 相线', L3: 'L3 相线', N: 'N 中性线', PE: 'PE 保护线' })[s] || s);
   const label = info.kinds.join(' + ');
   let where;
@@ -569,9 +741,19 @@ function buildShortResult(devices, info, iterations, maxIter, allShorts = [], ct
     const shown = info.wirePairs.slice(0, 3).map(w => w.from + ' → ' + w.to).join('、');
     where = '导线 ' + shown + (info.wirePairs.length > 3 ? ' 等 ' + info.wirePairs.length + ' 根' : '');
   } else {
-    where = info.links[0]?.label || '内部连接';
+    where = info.links && info.links.length ? info.links[0].label : '导线连接';
   }
-  const message = '短路跳闸【' + label + '】：' + sourceNames.join(' 与 ') + ' 经 ' + where + ' 直接连通，回路中没有负载。' + info.trip + ' 已跳闸并弹回 OFF；请删除或改正短接导线后重新合闸。';
+  const hasNpe = entries.some(s => (s.kinds || []).includes(NPE_KIND));
+  const srcText = sourceNames.length ? sourceNames.join(' 与 ')
+    : (info.sourceTerms && info.sourceTerms.length ? '端子 ' + info.sourceTerms.join('、') : '工作零线 N 与保护线 PE');
+  let message;
+  if (!info.trip) {
+    // 纯零-地混接：零排与地排短接、或插座 N/PE 互换等，无相线参与短路 → 不跳闸，但必须明确报故障（严禁零地混接）
+    message = '接线故障【' + label + '】：' + srcText + ' 经 ' + where + ' 直接连通（严禁零地混接！）。保护线 PE 严禁与工作零线 N 短接或互换；请恢复 N 与 PE 的正确接线后重新检查。';
+  } else {
+    message = '短路跳闸【' + label + '】：' + srcText + ' 经 ' + where + ' 直接连通，回路中没有负载。' + info.trip + ' 已跳闸并弹回 OFF；请删除或改正短接导线后重新合闸。';
+    if (hasNpe) message += '注意：同时存在零地混接（严禁零地混接），须一并改正。';
+  }
   const d = normalizeDevices(devices);
   for (const qf of tripped) if (d[qf]) d[qf].closed = false;
   d.KM1.energized = false; d.KM2.energized = false;
@@ -579,14 +761,16 @@ function buildShortResult(devices, info, iterations, maxIter, allShorts = [], ct
     ok: false, iterations, stable: false, oscillation: false,
     shortCircuit: true,
     fault: {
+      scope: info.scope || 'group',
       kinds: info.kinds, sources: info.sources, sourceTerms: info.sourceTerms,
-      wireIds: info.wireIds, allWireIds: info.allWireIds || info.wireIds, wirePairs: info.wirePairs || [], links: info.links, terminals: info.terminals,
+      wireIds: info.wireIds, allWireIds: info.allWireIds || info.wireIds, wirePairs: info.wirePairs || [], links: info.links || [], terminals: info.terminals,
       comps: [...new Set(info.terminals.map(t => (T[t] ? T[t].comp : null)).filter(Boolean))],
       trip: info.trip,
       label,
       message,
     },
     tripped,
+    race: null, warnings: [],
     devices: snapshotDevices(d),
     coils: { KM1: { active: false, voltage: 0, type: null }, KM2: { active: false, voltage: 0, type: null } },
     lights: { HL1: { lit: false, voltage: 0 }, HL2: { lit: false, voltage: 0 } },
@@ -598,14 +782,21 @@ function buildShortResult(devices, info, iterations, maxIter, allShorts = [], ct
   };
 }
 
-function buildMessages({ ctx, devices, km, coils, lamps, meters, motor, loads, validWires }) {
-  if (ctx.id === 'k31-04') return buildMessagesK3104({ devices, km, coils, lamps, meters, motor, validWires });
-  return buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, loads, validWires });
+function buildMessages({ ctx, devices, km, coils, lamps, meters, motor, loads, validWires, race, warnings }) {
+  if (ctx.id === 'k31-04') return buildMessagesK3104({ ctx, devices, km, coils, lamps, meters, motor, validWires, race, warnings });
+  return buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, loads, validWires, race, warnings });
+}
+
+/** 诊断提示（竞态 / 欠压 / 过压 / PE 回线）统一追加到消息末尾 */
+function appendDiag(msgs, race, warnings) {
+  if (race && race.message) msgs.push(race.message);
+  for (const w of (warnings || [])) if (w && w.message) msgs.push(w.message);
+  return msgs;
 }
 
 /* —— K31-04 原有文案：保持不变（自检逐条断言） —— */
-function buildMessagesK3104({ devices, km, coils, lamps, meters, motor, validWires }) {
-  const T = TERMINALS;
+function buildMessagesK3104({ ctx, devices, km, coils, lamps, meters, motor, validWires, race, warnings }) {
+  const T = ctx.terminals;
   const msgs = [];
   const has = (id) => !!T[id];
   const hasQf2 = has('QF2:L');
@@ -630,6 +821,8 @@ function buildMessagesK3104({ devices, km, coils, lamps, meters, motor, validWir
     const c = coils.KM1, on = km.KM1;
     if (on) {
       msgs.push('KM1 线圈 A1-A2 形成 ' + c.voltage + 'V（' + c.type + '）有效回路 → 吸合：主触点闭合，13NO-14NO 闭合自锁，21NC-22NC 断开。');
+    } else if (c.voltage > 0 && c.voltage < COIL_RATED_VOLTAGE) {
+      msgs.push('KM1 线圈 A1-A2 当前仅 ' + c.voltage + 'V（' + c.type + '），低于线圈额定 ' + COIL_RATED_VOLTAGE + 'V，欠压不能吸合：请检查控制回路是否误取了 N 线，A1 应得 L1、A2 应经 FU2:4 得 L2，形成 380V 两相回路。');
     } else if (c.aSources.length || c.bSources.length) {
       msgs.push('KM1 线圈尚未得电：A1 侧 [' + (c.aSources.join(',') || '无电源') + ']，A2 侧 [' + (c.bSources.join(',') || '无电源') + ']；需按下启动按钮 SB1（或经 13NO-14NO 自锁）使 A1 得 L1、A2 经 FU2:4 得 L2，形成 380V 回路。');
     } else {
@@ -661,12 +854,12 @@ function buildMessagesK3104({ devices, km, coils, lamps, meters, motor, validWir
   } else if (km.KM1 || km.KM2) {
     msgs.push('接触器已吸合，但电动机 U/V/W 未取得完整三相电源，电动机不转。');
   }
-  return msgs;
+  return appendDiag(msgs, race, warnings);
 }
 
 /* —— 通用文案：按电路类型（motor / lighting / distribution）生成 —— */
 const BRANCH_NAMES = { QF2: '厨卫插座', QF3: '房间插座', QF4: '照明 1', QF5: '照明 2' };
-function buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, loads, validWires }) {
+function buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, loads, validWires, race, warnings }) {
   const T = ctx.terminals;
   const msgs = [];
   const has = (id) => !!T[id];
@@ -685,6 +878,7 @@ function buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, l
     if (!has(id + ':A1')) continue;
     const c = coils[id], on = km[id];
     if (on) msgs.push(id + ' 线圈 A1-A2 形成 ' + c.voltage + 'V（' + c.type + '）有效回路 → 吸合：主触点与 13NO-14NO 闭合，21NC-22NC 断开。');
+    else if (c.voltage > 0 && c.voltage < COIL_RATED_VOLTAGE) msgs.push(id + ' 线圈 A1-A2 当前仅 ' + c.voltage + 'V（' + c.type + '），低于线圈额定 ' + COIL_RATED_VOLTAGE + 'V，欠压不能吸合：请检查控制回路是否误取了 N 线，线圈应取两相 380V。');
     else if (c.aSources.length || c.bSources.length) msgs.push(id + ' 线圈尚未得电：A1 侧 [' + (c.aSources.join(',') || '无电源') + ']，A2 侧 [' + (c.bSources.join(',') || '无电源') + ']；需由启动按钮或自锁支路使 A1、A2 分别取得控制电源两相。');
     else msgs.push(id + ' 线圈 A1/A2 尚未接入控制回路（或控制电源未接通），' + id + ' 未吸合。');
   }
@@ -734,7 +928,7 @@ function buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, l
       }
     }
   }
-  return msgs;
+  return appendDiag(msgs, race, warnings);
 }
 
 /* ------------------------------------------------------------------ */

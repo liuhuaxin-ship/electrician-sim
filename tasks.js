@@ -1,7 +1,7 @@
 // tasks.js — 多科目真题：标准参考接线、相色追踪与接线评分器
 import { TERMINALS, WIRE_COLOR_BY_KEY } from './components.js';
 import { getLayout } from './layouts.js';
-import { comparePartitions, simulate, createDefaultDevices } from './sim-engine.js';
+import { comparePartitions, simulate, createDefaultDevices, DSU } from './sim-engine.js';
 
 const w = (from, to, color) => ({ from, to, color });
 
@@ -431,7 +431,11 @@ const k3102 = makeTask({
   ],
 });
 export const TASKS = [k3101, k3102, k3103, k3104, k3105];
-export function getTask(id) { return TASKS.find(t => t.id === id) || TASKS[0]; }
+export function getTask(id) {
+  const task = TASKS.find(t => t.id === id);
+  if (!task) throw new Error('getTask: 未知科目 "' + id + '"（内置科目：' + TASKS.map(t => t.id).join('、') + '）');
+  return task;
+}
 export function referenceWires(taskOrId) {
   const task = typeof taskOrId === 'string' ? getTask(taskOrId) : taskOrId;
   return task.refWires.map(({ from, to, color }) => ({ from, to, color }));
@@ -443,8 +447,10 @@ export function referenceWires(taskOrId) {
 /**
  * 返回：
  * { score, topologyScore, colorScore, passed, topologyCorrect, colorCorrect,
- *   missingGroups:[{terminals, text}], extraGroups:[{terminals, text}],
+ *   missingGroups:[{terminals, text}], extraGroups:[{terminals, text}], duplicateWires:[{wireId,index,from,to,text}],
  *   colorErrors:[{wireId,index,from,to,actual,expected,text}], errors:[...], summary }
+ * 评分：拓扑 80（缺失/错误连接每处 −5，重复并联导线每根 −5，短路/零地混接直接 0 分）
+ *      + 线色 20（按正确接线且线色正确的参考线条数加权：round(20 × 正确条数 / 参考总条数) − 错色 5/根，限制在 0–20）
  */
 export function checkWiring(taskOrId, wires) {
   const task = typeof taskOrId === 'string' ? getTask(taskOrId) : taskOrId;
@@ -458,7 +464,8 @@ export function checkWiring(taskOrId, wires) {
   const errors = [];
 
   if (hasShort) {
-    errors.push({ type: 'short', text: sim.fault.message, terminals: sim.fault.terminals, wireIds: sim.fault.wireIds });
+    // 有相线短路并跳闸 → short；纯零-地混接（零排-地排短接、插座 N/PE 互换等，不跳闸）→ npe
+    errors.push({ type: sim.fault.trip ? 'short' : 'npe', text: sim.fault.message, terminals: sim.fault.terminals, wireIds: sim.fault.wireIds });
   }
 
   // 2) 拓扑：纯导线网表分区比较（不把 QF/FR/按钮/KM 的内部触点当作借路边）
@@ -504,7 +511,40 @@ export function checkWiring(taskOrId, wires) {
   for (const g of missingGroups) errors.push({ type: 'missing', ...g });
   for (const g of extraGroups) errors.push({ type: 'extra', ...g });
 
-  // 3) 线色：逐根导线按参考相色/控制线规则判断
+  // 2c) 重复并联导线：两端子间已有导线又多接一根，或用多根线把同一节点绕成环路
+  //（如 SB2:2→KM1:13 与 SB2:2→SB1:3→KM1:13 并联）。5 科参考网表均为无环森林，
+  // 因此对用户导线做贪心去环：某根导线删去后两端仍由其余导线连通，即判为重复并联导线并扣分。
+  const pairKeyOf = (w) => (w.from < w.to ? w.from + '|' + w.to : w.to + '|' + w.from);
+  const refPairs = new Set(task.refWires.map(pairKeyOf));
+  const duplicateWires = [];
+  {
+    const kept = new Set(userWires.map((w, i) => i));
+    const order = userWires.map((w, i) => i).sort((i, j) => {
+      const ai = refPairs.has(pairKeyOf(userWires[i])) ? 1 : 0;
+      const aj = refPairs.has(pairKeyOf(userWires[j])) ? 1 : 0;
+      return ai - aj || j - i; // 先查非参考端子对，再查参考端子对；同类按下标倒序（保留先接的那根）
+    });
+    const connectedWithout = (dropIdx, a, b) => {
+      const dsu = new DSU(Object.keys(T));
+      for (const i of kept) { if (i !== dropIdx) dsu.union(userWires[i].from, userWires[i].to); }
+      return dsu.find(a) === dsu.find(b);
+    };
+    for (const idx of order) {
+      const w = userWires[idx];
+      if (connectedWithout(idx, w.from, w.to)) {
+        kept.delete(idx);
+        duplicateWires.push({
+          wireId: w.id, index: idx + 1, from: w.from, to: w.to, terminals: [w.from, w.to],
+          text: `第 ${idx + 1} 根导线 ${w.from} → ${w.to} 为重复并联导线：其余导线已把这两个端子连通，此线只形成并联环路，应删除。`,
+        });
+      }
+    }
+    duplicateWires.sort((a, b) => a.index - b.index);
+    for (const dw of duplicateWires) errors.push({ type: 'duplicate', ...dw });
+  }
+
+  // 3) 线色：逐根导线按参考相色/控制线规则判断；线色分按正确接线完成度加权，
+  //    避免只接 1 根正确线就拿满 20 分：round(20 × 线色正确的参考线条数 / 参考总条数) − 错色 5/根
   const colorErrors = [];
   userWires.forEach((wire, idx) => {
     const expected = expectedColorKey(task, wire);
@@ -516,26 +556,42 @@ export function checkWiring(taskOrId, wires) {
       colorErrors.push(ce); errors.push(ce);
     }
   });
-
-  const topologyDeduction = 5 * (missingGroups.length + extraGroups.length);
+  const userColorsByPair = new Map();
+  for (const w of userWires) {
+    const k = pairKeyOf(w);
+    if (!userColorsByPair.has(k)) userColorsByPair.set(k, new Set());
+    userColorsByPair.get(k).add(w.color);
+  }
+  let correctColoredRefs = 0;
+  for (const rw of task.refWires) {
+    const cols = userColorsByPair.get(pairKeyOf(rw));
+    if (cols && cols.has(expectedColorKey(task, rw))) correctColoredRefs++;
+  }
+  const refTotal = task.refWires.length || 1;
+  const colorScore = userWires.length === 0 ? 0
+    : Math.max(0, Math.min(20, Math.round(20 * correctColoredRefs / refTotal) - 5 * colorErrors.length));
+  const topologyDeduction = 5 * (missingGroups.length + extraGroups.length + duplicateWires.length);
   const topologyScore = hasShort ? 0 : Math.max(0, 80 - topologyDeduction);
-  const colorScore = userWires.length === 0 ? 0 : Math.max(0, 20 - 5 * colorErrors.length);
-  const topologyCorrect = !hasShort && missingGroups.length === 0 && extraGroups.length === 0;
-  const colorCorrect = colorErrors.length === 0;
+  const topologyCorrect = !hasShort && missingGroups.length === 0 && extraGroups.length === 0 && duplicateWires.length === 0;
+  const colorCorrect = colorErrors.length === 0 && correctColoredRefs >= task.refWires.length;
   const passed = topologyCorrect && colorCorrect;
   const score = hasShort ? 0 : topologyScore + colorScore;
 
+  const dupText = duplicateWires.length ? `、重复并联导线 ${duplicateWires.length} 根` : '';
   const summary = passed
     ? `接线通过：${userWires.length} 根导线，拓扑正确、线色全部符合规范，用时与工艺分另计。`
     : hasShort
-      ? '存在短路，本次检查不通过（0 分）。请先按报错位置删除或改正短接导线。'
-      : `未通过：缺失/错误连接 ${missingGroups.length + extraGroups.length} 处，错色导线 ${colorErrors.length} 根；拓扑 ${topologyScore}/80，线色 ${colorScore}/20。`;
+      ? (sim.fault.trip
+        ? '存在短路，本次检查不通过（0 分）。请先按报错位置删除或改正短接导线。'
+        : '存在零地混接（N 与 PE 短接或互换，严禁零地混接），本次检查不通过（0 分）。请先按报错位置恢复零线与保护线的正确接线。')
+      : `未通过：缺失/错误连接 ${missingGroups.length + extraGroups.length} 处${dupText}，错色导线 ${colorErrors.length} 根；拓扑 ${topologyScore}/80，线色 ${colorScore}/20。`;
 
   return {
     score, topologyScore, colorScore, passed, topologyCorrect, colorCorrect, hasShort,
-    missingGroups, extraGroups, colorErrors, errors, summary,
+    missingGroups, extraGroups, duplicateWires, colorErrors, errors, summary,
     wireCount: userWires.length,
-    stats: { missing: missingGroups.length, extra: extraGroups.length, color: colorErrors.length },
+    correctColoredRefs, refWireCount: task.refWires.length,
+    stats: { missing: missingGroups.length, extra: extraGroups.length, duplicate: duplicateWires.length, color: colorErrors.length },
   };
 }
 

@@ -24,5 +24,7 @@ const k3104 = {
 
 export const LAYOUTS = [k3104, ...EXTRA_LAYOUTS];
 export function getLayout(taskId) {
-  return LAYOUTS.find(l => l.id === taskId) || LAYOUTS[0];
+  const layout = LAYOUTS.find(l => l.id === taskId);
+  if (!layout) throw new Error('getLayout: 未知科目布局 "' + taskId + '"（内置布局：' + LAYOUTS.map(l => l.id).join('、') + '）');
+  return layout;
 }

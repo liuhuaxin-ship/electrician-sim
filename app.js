@@ -284,6 +284,12 @@ function runSimulation(options = {}) {
           : '短路保护：' + trippedNew.join('、') + ' 已跳闸并弹回 OFF';
         toast(msg, 'error', 3600);
       }
+    } else if (!quiet) {
+      // 无相线短路的接线故障（如零排-地排短接、插座 N/PE 互换）：不跳闸，但必须明确提示
+      const msg = isExam()
+        ? '接线故障：请排查接线错误'
+        : '接线故障：' + ((sim.fault && sim.fault.label) || '接线错误') + '，请查看故障提示';
+      toast(msg, 'error', 3600);
     }
   } else {
     state.sim = sim;
@@ -512,7 +518,7 @@ function renderOverlay() {
 
   // 短路故障点红圈
   if (state.fault) {
-    const label = isExam() ? '短路跳闸' : (state.fault.label || '短路');
+    const label = isExam() ? (state.fault.trip ? '短路跳闸' : '接线故障') : (state.fault.label || '短路');
     const pts = getFaultPoints(state.fault);
     for (const p of pts) {
       const py = clamp(p.y, 34, BOARD.height - 70);
@@ -543,7 +549,9 @@ function renderFaultBanner() {
   }
   faultBanner.hidden = false;
   if (isExam()) {
-    faultBanner.innerHTML = '<span class="fb-icon">!</span><span><strong>短路跳闸</strong>：保护断路器已跳闸并弹回 OFF，请排查短接线后重新合闸。</span>';
+    faultBanner.innerHTML = state.fault.trip
+      ? '<span class="fb-icon">!</span><span><strong>短路跳闸</strong>：保护断路器已跳闸并弹回 OFF，请排查短接线后重新合闸。</span>'
+      : '<span class="fb-icon">!</span><span><strong>接线故障</strong>：检测到零地混接等致命接线错误，未伴随相线短路，断路器不会跳闸。PE 保护线严禁与 N 工作零线混接，请检查零排 / 地排以及插座 N、PE 端后重新验证。</span>';
   } else {
     faultBanner.innerHTML = '<span class="fb-icon">!</span><span>' + esc(state.fault.message) + '</span>';
   }
@@ -708,7 +716,7 @@ function renderTaskPanel() {
       '<div class="panel-badge-row"><span class="badge badge-amber">考场模式</span><span class="badge badge-blue">' + esc(t.badge) + '</span><span class="badge badge-gray">' + esc(t.difficulty) + '</span><span class="badge badge-gray">' + esc(t.duration) + '</span></div>'
       + '<h2 class="panel-title">' + esc(t.title) + '</h2>'
       + '<p class="panel-sub">' + esc(t.summary) + '</p>'
-      + '<div class="exam-note"><strong>考场模式要求</strong>仅显示题目要求。端子悬停说明、带电高亮、实时诊断与参考接线均已关闭；短路时只保留机械跳闸与简短提示；「检查接线」的结果明细默认折叠。</div>'
+      + '<div class="exam-note"><strong>考场模式要求</strong>仅显示题目要求。端子悬停说明、带电高亮、实时诊断与参考接线均已关闭；短路时只保留机械跳闸与简短提示；「检查接线」只给出分数与扣分项统计，具体错误端子明细在检查前锁定、检查后需手动点「查看明细」才展开，检查后一旦改动接线立即重新锁定。</div>'
       + '<div class="section-title teal">可用操作</div>'
       + '<div class="info-card"><strong>接线：</strong>选线色 → 点击起点端子 → 点击终点端子。<br><strong>器件：</strong>' + esc(t.controls) + '<br><strong>检查：</strong>完成接线后点击右上角「检查接线」。</div>';
     return;
@@ -724,12 +732,12 @@ function renderTaskPanel() {
     + '<div class="section-title amber">线色规范</div>'
     + '<div class="info-card">' + esc(t.colorRule) + legendChips() + '</div>'
     + '<div class="section-title">评分</div>'
-    + '<div class="info-card">拓扑 80 分 + 线色 20 分。每处缺失/多余连接扣 5 分，每根错色导线扣 5 分，扣至该项 0 分为止；存在短路时本次检查 0 分。</div>';
+    + '<div class="info-card">拓扑 80 分 + 线色 20 分。每处缺失/多余连接扣 5 分，每根重复并联导线扣 5 分；线色 20 分按正确接线且线色正确的参考线条数加权（round(20 × 正确条数 ÷ 参考总条数)），每根错色再扣 5 分；各项扣至 0 分为止。存在相间/相-零/相-保护线短路或零地混接（PE 与 N 短接、互换）时本次检查 0 分。</div>';
 }
 
 function msgClass(text) {
-  if (/短路|缺相/.test(text)) return 'msg-danger';
-  if (/尚未得电|没有接|未取得|不转|OFF|脱扣|没有导线|没有接|不接/.test(text)) return 'msg-warn';
+  if (/短路|缺相|过压|严禁|混接/.test(text)) return 'msg-danger';
+  if (/尚未得电|没有接|未取得|不转|OFF|脱扣|没有导线|没有接|不接|欠压|回线|竞态/.test(text)) return 'msg-warn';
   if (/形成|吸合：|点亮|三相齐全|已合闸|恢复闭合/.test(text)) return 'msg-ok';
   return '';
 }
@@ -810,12 +818,13 @@ function renderDiagPanel() {
   }
   const msgs = (sim.messages || []).map(m => '<div class="msg-item ' + msgClass(m) + '"><span class="msg-bullet"></span><span>' + esc(m) + '</span></div>').join('');
   let meta;
-  if (sim.shortCircuit) meta = '第 ' + sim.iterations + ' 轮迭代 · 短路保护动作 · 跳闸 ' + sim.tripped.join('、');
+  if (sim.shortCircuit) meta = '第 ' + sim.iterations + ' 轮迭代 · ' + ((sim.fault && sim.fault.trip) ? '短路保护动作 · 跳闸 ' + sim.tripped.join('、') : '接线故障（零地混接等，不跳闸）');
   else if (sim.oscillation) meta = '第 ' + sim.iterations + '/' + MAX_ITER + ' 轮迭代 · 检测到振荡，已停止';
   else meta = '第 ' + sim.iterations + '/' + MAX_ITER + ' 轮迭代 · ' + (sim.stable ? '状态已稳定' : '达到迭代上限');
   const anyOn = !!(sim.motor.running || (loads.lamp && loads.lamp.lit) || (loads.tube && loads.tube.lit) || (loads.socket && loads.socket.live) || (loads.spd && loads.spd.live));
-  const badgeText = sim.shortCircuit ? '短路保护' : anyOn ? (kind === 'motor' ? '电机运行' : '负载得电') : '实时仿真';
-  const badgeCls = sim.shortCircuit ? 'badge-red' : anyOn ? 'badge-green' : 'badge-blue';
+  const faultTrips = !!(sim.fault && sim.fault.trip);
+  const badgeText = sim.shortCircuit ? (faultTrips ? '短路保护' : '接线故障') : anyOn ? (kind === 'motor' ? '电机运行' : '负载得电') : '实时仿真';
+  const badgeCls = sim.shortCircuit ? (faultTrips ? 'badge-red' : 'badge-amber') : anyOn ? 'badge-green' : 'badge-blue';
   panelDiag.innerHTML =
     '<div class="panel-badge-row"><span class="badge ' + badgeCls + '">' + badgeText + '</span><span class="badge badge-gray">学习模式</span></div>'
     + '<h2 class="panel-title">实时诊断</h2>'
@@ -830,26 +839,33 @@ function errorListHtml(result) {
   if (!result.errors.length) {
     return '<div class="check-empty"><span class="big-ico">✓</span>未发现拓扑或线色错误。可继续模拟操作验证功能。</div>';
   }
-  const tagMap = { short: '短路', missing: '缺失', extra: '多余', color: '线色' };
+  const tagMap = { short: '短路', npe: '零地混接', missing: '缺失', extra: '多余', duplicate: '重复并联', color: '线色' };
   return '<div class="error-list">' + result.errors.map((e) => {
     const tag = tagMap[e.type] || '错误';
     return '<div class="error-item err-' + esc(e.type) + '"><span class="error-tag">' + tag + '</span>' + esc(e.text) + '</div>';
   }).join('') + '</div>';
 }
 
+/** 当前接线的指纹：考场模式据此判断检查结果的错误明细是否已过期（检查后又改线 → 重新锁定） */
+function wiresSignature(list) {
+  return (list || []).map(w => w.from + '>' + w.to + ':' + w.color).sort().join('|');
+}
+
 function renderCheckPanel() {
   const cr = state.checkResult;
   if (!cr) {
+    if (state.checkExpanded) state.checkExpanded = false;
     panelCheck.innerHTML = '<div class="check-empty"><span class="big-ico">☑</span>尚未检查。完成接线后点击顶部「检查接线」，系统会同时核对拓扑与线色规范。</div>';
     return;
   }
   const r = cr.result;
   const pass = r.passed;
-  const stats = r.stats || { missing: 0, extra: 0, color: 0 };
+  const stats = r.stats || { missing: 0, extra: 0, color: 0, duplicate: 0 };
   let subText;
   if (isExam()) {
-    const shortPart = r.hasShort ? '短路 1 处 · ' : '';
-    subText = '扣分项：' + shortPart + '缺失 ' + stats.missing + ' 处 · 多余 ' + stats.extra + ' 处 · 错色 ' + stats.color + ' 根';
+    const firstErr = r.errors && r.errors[0];
+    const shortPart = r.hasShort ? ((firstErr && firstErr.type === 'npe') ? '零地混接 1 处 · ' : '短路 1 处 · ') : '';
+    subText = '扣分项：' + shortPart + '缺失 ' + stats.missing + ' 处 · 多余 ' + stats.extra + ' 处 · 重复并联 ' + (stats.duplicate || 0) + ' 根 · 错色 ' + stats.color + ' 根';
   } else {
     subText = r.summary + (cr.elapsed != null ? ' 用时 ' + formatTime(cr.elapsed) + '。' : '');
   }
@@ -861,8 +877,12 @@ function renderCheckPanel() {
     + '<div class="subscore-row"><span class="subscore ' + (r.topologyCorrect ? 'good' : 'bad') + '">拓扑 ' + r.topologyScore + '/80</span><span class="subscore ' + (r.colorCorrect ? 'good' : 'bad') + '">线色 ' + r.colorScore + '/20</span><span class="subscore">导线 ' + r.wireCount + ' 根</span></div>'
     + '</div></div>';
   if (isExam()) {
-    html += '<div class="check-actions"><button type="button" class="btn btn-ghost" data-check-toggle="1">' + (state.checkExpanded ? '收起明细' : '查看明细') + '</button></div>';
-    if (state.checkExpanded) html += errorListHtml(r);
+    // 考场模式：具体错误端子/参考连接明细默认锁定，只有本次检查且未改动接线时才允许手动展开
+    const fresh = cr.wireSig === wiresSignature(currentWires());
+    const canExpand = !!state.checkExpanded && fresh;
+    html += '<div class="check-actions"><button type="button" class="btn btn-ghost" data-check-toggle="1" aria-expanded="' + (canExpand ? 'true' : 'false') + '">' + (canExpand ? '收起明细' : '查看明细') + '</button>'
+      + '<span class="check-lock-hint">' + (fresh ? '明细已锁定：请先自行对照题目排查；确实需要时再点「查看明细」展开具体端子。' : '检查后接线已改动，明细已重新锁定；请重新「检查接线」后再查看。') + '</span></div>';
+    if (canExpand) html += errorListHtml(r);
   } else {
     html += errorListHtml(r);
   }
@@ -1484,7 +1504,7 @@ async function handleImportFile(file) {
 /* ------------------------------------------------------------------ */
 function runCheck() {
   const result = checkWiring(state.taskId, currentWires());
-  state.checkResult = { result, elapsed: timerSeconds, at: Date.now() };
+  state.checkResult = { result, elapsed: timerSeconds, at: Date.now(), wireSig: wiresSignature(currentWires()) };
   state.checkExpanded = !isExam();
   state.sideTab = 'check';
   state.pendingTerminal = null;
@@ -1818,6 +1838,8 @@ function bindEvents() {
     if (del) { deleteWire(del.dataset.wireDel); return; }
     const toggle = e.target.closest ? e.target.closest('[data-check-toggle]') : null;
     if (toggle) {
+      if (!state.checkResult) return; // 尚未检查：没有可展开的明细
+      if (isExam() && state.checkResult.wireSig !== wiresSignature(currentWires())) { state.checkExpanded = false; renderCheckPanel(); return; }
       state.checkExpanded = !state.checkExpanded;
       renderCheckPanel();
       return;
@@ -1994,6 +2016,8 @@ window.__elecSim = {
       lamps: { HL1: false, HL2: false },
       motor: { running: state.sim.motor.running, direction: state.sim.motor.direction, phaseLoss: state.sim.motor.phaseLoss, current: state.sim.motor.current, rpm: state.sim.motor.rpm },
       liveWireIds: state.sim.liveWireIds,
+      race: state.sim.race || null,
+      warnings: (state.sim.warnings || []).map(w => ({ type: w.type, comp: w.comp, voltage: w.voltage, rated: w.rated, message: w.message })),
     } : null,
     fault: state.fault ? { label: state.fault.label, message: state.fault.message, wireIds: state.fault.wireIds, trip: state.fault.trip } : null,
     selectedWireId: state.selectedWireId, pendingTerminal: state.pendingTerminal,
@@ -2001,6 +2025,9 @@ window.__elecSim = {
       score: state.checkResult.result.score, passed: state.checkResult.result.passed,
       topologyScore: state.checkResult.result.topologyScore, colorScore: state.checkResult.result.colorScore,
       stats: state.checkResult.result.stats, errors: state.checkResult.result.errors.map(e => ({ type: e.type, text: e.text, wireId: e.wireId })),
+      duplicateWires: (state.checkResult.result.duplicateWires || []).map(d => ({ wireId: d.wireId, index: d.index, from: d.from, to: d.to })),
+      correctColoredRefs: state.checkResult.result.correctColoredRefs, refWireCount: state.checkResult.result.refWireCount,
+      summary: state.checkResult.result.summary,
     } : null,
     checkExpanded: state.checkExpanded,
     routeCount: routeMap.size,
