@@ -7,10 +7,10 @@ export const BOARD = { width: 2000, height: 1760, grid: 8 };
 
 /** 导线颜色定义：六种线色严格对应国标习惯与本项目判定口径 */
 export const WIRE_COLORS = [
-  { key: 'L1', label: '黄 (L1)', short: '黄', stroke: '#d9a514', glow: '#ffd24d', phase: 'L1' },
+  { key: 'L1', label: '黄 (L1)', short: '黄', stroke: '#d99000', glow: '#ffd24d', phase: 'L1' },
   { key: 'L2', label: '绿 (L2)', short: '绿', stroke: '#1f9a55', glow: '#59e391', phase: 'L2' },
   { key: 'L3', label: '红 (L3)', short: '红', stroke: '#dc443b', glow: '#ff8178', phase: 'L3' },
-  { key: 'N', label: '淡蓝 (N)', short: '淡蓝', stroke: '#3f9ee8', glow: '#8fd0ff', phase: 'N' },
+  { key: 'N', label: '淡蓝 (N)', short: '淡蓝', stroke: '#0284c7', glow: '#8fd0ff', phase: 'N' },
   { key: 'PE', label: '黄绿 (PE)', short: '黄绿', stroke: '#2f9e44', second: '#f0c020', glow: '#a6ec92', phase: 'PE' },
   { key: 'control', label: '黑 (控制线)', short: '黑', stroke: '#222a32', glow: '#8f9fb0', phase: 'control' },
 ];
@@ -335,7 +335,7 @@ export function renderBoardBase() {
     [1216, '⑤', '热继电器', 'FR 主回路 + 95-96 常闭'],
     [1560, '⑥', '电动机', 'M 三相绕组 U/V/W + PE'],
   ].map(([cy, no, title, sub]) => `
-    <g class="zone-note">
+    <g class="zone-note train-only-hint">
       ${notePill(34, cy - 25, 214, 48)}
       <circle cx="58" cy="${cy - 1}" r="12.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
       <text x="58" y="${cy + 3.6}" text-anchor="middle" font-size="12.5" font-weight="900" fill="#2b6cb0">${no}</text>
@@ -348,7 +348,7 @@ export function renderBoardBase() {
     [684, '②', '停止按钮', 'SB2 红色 · 常闭 NC（1-2）'],
     [964, '③', '启动按钮', 'SB1 绿色 · 常开 NO（3-4）'],
   ].map(([cy, no, title, sub]) => `
-    <g class="zone-note">
+    <g class="zone-note train-only-hint">
       ${notePill(1694, cy - 25, 276, 48)}
       <circle cx="1716" cy="${cy - 1}" r="12.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
       <text x="1716" y="${cy + 3.6}" text-anchor="middle" font-size="12.5" font-weight="900" fill="#1c7a6e">${no}</text>
@@ -356,7 +356,7 @@ export function renderBoardBase() {
       <text x="1736" y="${cy + 15}" font-size="10.5" font-weight="700" fill="#5d7186">${sub}</text>
     </g>`).join('');
   const returnNote = `
-    <g class="zone-note">
+    <g class="zone-note train-only-hint">
       ${notePill(1694, 1128, 276, 116)}
       <circle cx="1716" cy="1145" r="12.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
       <text x="1716" y="1148.6" text-anchor="middle" font-size="12.5" font-weight="900" fill="#1c7a6e">④</text>
@@ -378,7 +378,7 @@ export function renderBoardBase() {
     ${rails}
     ${zone(24, 40, 1296, 1704, 'rgba(43, 123, 240, 0.028)', 720, '主回路（左列）· PWR + QF1 → FU1 → KM1 → TA1–3 / A1–3 → FR → M', '#2b6cb0')}
     ${zone(1536, 40, 440, 1704, 'rgba(20, 150, 130, 0.03)', 1552, '控制回路（右列）· FU2 → SB2 停止 → SB1 启动', '#14857a')}
-    <g class="zone-corridor">
+    <g class="zone-corridor train-only-hint">
       <line x1="1332" y1="48" x2="1332" y2="1736" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>
       <line x1="1524" y1="48" x2="1524" y2="1736" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>
       <text x="1428" y="68" text-anchor="middle" font-size="13" font-weight="900" fill="#4d6275" letter-spacing="2">走线走廊</text>
@@ -414,7 +414,8 @@ function portsFor(compId) {
 
 function label(x, y, text, opts = {}) {
   const { size = 9.5, fill = '#3b4652', weight = 600, anchor = 'middle', family = 'inherit', opacity = 1, spacing = 0 } = opts;
-  return `<text x="${x}" y="${y}" font-size="${size}" fill="${fill}" font-weight="${weight}" text-anchor="${anchor}" opacity="${opacity}" letter-spacing="${spacing}">${text}</text>`;
+  const cls = fill === '#22303d' ? ' class="port-label"' : '';
+  return `<text${cls} x="${x}" y="${y}" font-size="${size}" fill="${fill}" font-weight="${weight}" text-anchor="${anchor}" opacity="${opacity}" letter-spacing="${spacing}">${text}</text>`;
 }
 
 function screwDecor(cx, cy, r = 4.2, rot = 0) {

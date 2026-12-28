@@ -439,6 +439,9 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .ammeter[data-live="true"] .ammeter-readout { fill: #7dffb2; filter: drop-shadow(0 0 3px rgba(80, 255, 160, .75)); }
 .ammeter[data-live="true"] .meter-needle line { stroke: #7a1f18; }
 #app[data-mode="exam"] .ammeter-readout { opacity: 0; }
+/* 考场模式：隐藏所有学习用速记卡 / 回线说明（答案级提示）与「一键自动接好」按钮，只保留题目与器件 */
+.app[data-mode="exam"] .train-only-hint { display: none; }
+.app[data-mode="exam"] #btn-auto { display: none; }
 .fuse .fuse-ind { transition: filter .18s; }
 .fuse[data-fuse-state="blown"] .fuse-ind { fill: #5a2320; }
 
@@ -453,16 +456,18 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .motor[data-motor-state="forward"] .motor-rotor, .motor[data-motor-state="reverse"] .motor-rotor { filter: drop-shadow(0 0 6px rgba(255, 178, 77, .28)); }
 
 /* 导线 */
-.wire .wire-core, .wire .wire-pe-y, .wire .wire-hit { fill: none; stroke-linejoin: round; stroke-linecap: round; }
-.wire .wire-core { stroke-width: 3.3; }
-.wire .wire-pe-y { stroke-width: 3.3; stroke-linecap: butt; }
+.wire .wire-core, .wire .wire-pe-y, .wire .wire-casing, .wire .wire-hit { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+/* 深色半透明托底描边：让浅色（黄 / 淡蓝）导线在浅灰底板与网格上仍有清晰轮廓 */
+.wire .wire-casing { stroke: rgba(15, 23, 42, 0.32); stroke-width: 6.2; pointer-events: none; }
+.wire .wire-core { stroke-width: 4.5; }
+.wire .wire-pe-y { stroke-width: 4.5; stroke-linecap: butt; }
 .wire .wire-hit { stroke: transparent; stroke-width: 15; pointer-events: stroke; cursor: pointer; }
-.wire .wire-glow { fill: none; stroke-width: 10; stroke-linecap: round; stroke-linejoin: round; opacity: .42; filter: url(#wireGlow); animation: livePulse 1.9s ease-in-out infinite; }
-.wire .wire-select-halo { fill: none; stroke: #1668e3; stroke-width: 9.5; stroke-linecap: round; stroke-linejoin: round; opacity: .34; }
+.wire .wire-glow { fill: none; stroke-width: 12; stroke-linecap: round; stroke-linejoin: round; opacity: .42; filter: url(#wireGlow); animation: livePulse 1.9s ease-in-out infinite; }
+.wire .wire-select-halo { fill: none; stroke: #1668e3; stroke-width: 11; stroke-linecap: round; stroke-linejoin: round; opacity: .34; }
 /* 跨线桥：上层导线在正交交叉点的浅色底衬，遮住下方导线与网格，明确上下层 */
-.wire .wire-jump-halo { fill: none; stroke: #eef1f4; stroke-width: 8.2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
-.wire.is-selected .wire-core { stroke-width: 3.8; }
-.wire.is-selected .wire-pe-y { stroke-width: 3.8; }
+.wire .wire-jump-halo { fill: none; stroke: #eef1f4; stroke-width: 10.4; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.wire.is-selected .wire-core { stroke-width: 5.5; }
+.wire.is-selected .wire-pe-y { stroke-width: 5.5; }
 .wire-ref { fill: none; stroke-linecap: round; stroke-linejoin: round; opacity: .56; }
 .ref-wire .ref-core { stroke-width: 2.3; stroke-dasharray: 7 6; }
 .ref-wire .ref-pe-y { stroke-width: 2.3; stroke-dasharray: 2 11; stroke-linecap: butt; }
@@ -479,19 +484,24 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .fault-cross { stroke: #e13129; stroke-width: 3; stroke-linecap: round; }
 .fault-label-bg { fill: rgba(255, 255, 255, .95); stroke: #e13129; stroke-width: 1; }
 .fault-label { font-size: 10px; font-weight: 800; fill: #a5241d; }
+/* 端子文字（深色字）白色外描边：导线从端子标签上穿过时文字仍清晰不糊 */
+#board text.port-label { paint-order: stroke; stroke: #ffffff; stroke-width: 3px; stroke-linejoin: round; }
 
 /* ---------------- 画布浮层 ---------------- */
+/* 故障横幅：固定在画布右上角（五科板面该区域均为空白），文案过长时内部滚动，不撑高页面、不压顶部器件端子；
+   z-index 高于 Toast，保证不会被右下角 Toast 遮挡 */
 .fault-banner {
-  position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
-  z-index: 8; display: flex; align-items: flex-start; gap: 9px;
-  max-width: min(720px, calc(100% - 36px));
-  padding: 10px 14px; border-radius: 13px;
+  position: absolute; top: 8px; right: 12px; left: auto; transform: none;
+  z-index: 16; display: flex; align-items: flex-start; gap: 7px;
+  max-width: min(460px, calc(100% - 24px));
+  max-height: 72px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  padding: 8px 12px; border-radius: 11px;
   background: rgba(255, 247, 246, .97); border: 1px solid #efb9b4;
-  box-shadow: 0 10px 28px rgba(160, 36, 28, .18);
-  color: #8b2620; font-size: 12.5px; line-height: 1.55;
+  box-shadow: 0 8px 22px rgba(160, 36, 28, .18);
+  color: #8b2620; font-size: 12px; line-height: 1.5;
   backdrop-filter: blur(8px);
 }
-.fault-banner .fb-icon { flex: 0 0 auto; width: 21px; height: 21px; border-radius: 50%; background: var(--red); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 900; font-size: 13px; margin-top: 0; }
+.fault-banner .fb-icon { flex: 0 0 auto; width: 19px; height: 19px; border-radius: 50%; background: var(--red); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 900; font-size: 12px; margin-top: 0; }
 .fault-banner strong { color: #a8231c; font-weight: 800; }
 .tooltip {
   position: absolute; z-index: 20; pointer-events: none;
@@ -513,16 +523,18 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .tooltip .tt-ref { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, .12); color: #ffe1a3; font-size: 11.5px; }
 .tooltip .tt-ref b { color: #fff; }
 
-/* Toast 位于画布顶部居中（吸顶栏下方），不拦截任何鼠标 / 触摸事件，避免遮挡画布右侧按钮 */
-.toast-stack { position: fixed; left: 0; right: 0; top: calc(var(--top-shell-h) + 68px); z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 12px; pointer-events: none; }
+/* Toast 位于画布右下角（状态栏上方），容器不拦截任何鼠标 / 触摸事件（仅内部按钮可交互），绝不挡住顶部 PWR/QF1 等器件 */
+.toast-stack { position: absolute; right: 12px; bottom: 10px; z-index: 14; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; width: min(420px, calc(100% - 24px)); pointer-events: none; }
 .toast {
-  pointer-events: none; max-width: min(440px, calc(100vw - 24px));
+  pointer-events: none; max-width: 100%;
   display: flex; align-items: flex-start; gap: 8px;
-  padding: 10px 13px; border-radius: 12px; background: #1b2a3a; color: #f2f6fa;
-  box-shadow: 0 12px 30px rgba(8, 18, 30, .26); font-size: 12.5px; line-height: 1.55;
+  padding: 8px 12px; border-radius: 11px; background: #1b2a3a; color: #f2f6fa;
+  box-shadow: 0 10px 24px rgba(8, 18, 30, .26); font-size: 12.5px; line-height: 1.5;
   animation: toastIn .22s cubic-bezier(.2, .8, .2, 1);
 }
-.toast.is-leaving { opacity: 0; transform: translateY(-6px); transition: opacity .2s, transform .2s; }
+.toast .toast-msg { min-width: 0; overflow-wrap: anywhere; }
+.toast button, .toast a, .toast .toast-action { pointer-events: auto; }
+.toast.is-leaving { opacity: 0; transform: translateY(6px); transition: opacity .2s, transform .2s; }
 .toast .toast-ico { flex: 0 0 auto; font-weight: 900; }
 .toast.type-success { background: #123c2a; color: #e9fff3; }
 .toast.type-success .toast-ico { color: #66e59e; }
@@ -636,7 +648,7 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 @keyframes tripPulse { 0% { transform: scale(.7); opacity: 1; } 100% { transform: scale(1.2); opacity: 0; } }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes tipIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes toastIn { from { opacity: 0; transform: translateY(-10px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes toastIn { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 @keyframes modalIn { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
 /* ---------------- 响应式 ---------------- */
@@ -645,8 +657,9 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   .topbar { padding: 6px 12px 4px; gap: 10px; }
   .taskbar { padding: 0 12px 5px; }
   .mode-hint { display: none; }
-  .color-swatch { padding: 4px 5px 4px 4px; }
-  .color-swatch .swatch-key { display: none; }
+  /* 保留选色栏相序字母提示（L1/L2/L3/N/PE/CTRL），仅收紧内边距与字号以适配 1280 宽 */
+  .color-swatch { gap: 3px; padding: 3px 4px 3px 3px; font-size: 11px; }
+  .color-swatch .swatch-key { font-size: 9.5px; }
 }
 @media (max-width: 1100px) {
   /* 单列布局：恢复文档流，画布按宽度等比缩放，页签可横向滑动 */
@@ -662,6 +675,10 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   .side-body { overflow: visible; max-height: none; }
   .mode-hint { display: none; }
   .taskbar { padding-bottom: 5px; }
+  /* 单列布局下画布高度随宽度缩小：故障横幅改为画布上方文档流内展示，避免盖住顶部器件与端子 */
+  .canvas-frame { display: flex; flex-direction: column; }
+  .canvas-scroll { flex: 0 0 auto; }
+  .fault-banner { position: static; order: -1; flex: 0 0 auto; max-width: none; max-height: none; margin: 8px 8px 0; overflow: visible; }
 }
 @media (max-width: 860px) {
   .topbar { flex-wrap: wrap; row-gap: 6px; }
@@ -672,13 +689,15 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   .timer-chip { display: inline-flex; padding: 4px 8px; font-size: 12px; gap: 5px; }
   .top-actions .btn { padding: 5px 9px; font-size: 12px; }
   .taskbar { flex-wrap: wrap; }
-  .task-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; width: 100%; scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
+  .task-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; width: 100%; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .task-tabs::-webkit-scrollbar { display: none; }
   .task-tab { flex: 0 0 auto; }
   .canvas-toolbar { flex-wrap: wrap; overflow: visible; }
   .color-group { flex-wrap: wrap; }
   .action-group { width: 100%; flex-wrap: wrap; }
   .toolbar-spacer { display: none; }
-  .canvas-inner { min-width: 820px; }
+  /* 720–860px（含 768×1024 平板竖屏）：画布按容器宽度自适应，不再固定 820px 导致右侧被裁切 */
+  .canvas-inner { min-width: 100%; }
   .status-keys { display: none; }
   .check-summary-card { grid-template-columns: 92px 1fr; }
   .score-dial { width: 86px; height: 86px; }
@@ -695,9 +714,10 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   .color-group { width: 100%; justify-content: space-between; }
   .color-swatch { flex: 1 1 0; justify-content: center; padding: 6px 4px; }
   .color-swatch .swatch-label-long { display: none; }
+  .color-swatch .swatch-key { display: none; }
   .side-body { padding: 13px 12px 16px; }
   .metric-grid { grid-template-columns: 1fr 1fr; }
-  .toast-stack { top: calc(var(--top-shell-h) + 8px); padding: 0 10px; align-items: stretch; }
+  .toast-stack { right: 8px; bottom: 8px; width: calc(100% - 16px); align-items: stretch; }
   .toast { max-width: none; }
 }
 

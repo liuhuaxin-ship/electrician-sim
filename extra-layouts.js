@@ -10,7 +10,8 @@ const P = (comp, port, x, y, side, name, kind, desc) => ({
 
 const lab = (x, y, text, o = {}) => {
   const { size = 9.5, fill = '#3b4652', weight = 700, anchor = 'middle', opacity = 1, family = 'inherit' } = o;
-  return '<text x="' + x + '" y="' + y + '" font-size="' + size + '" fill="' + fill + '" font-weight="' + weight + '" text-anchor="' + anchor + '" opacity="' + opacity + '" font-family="' + family + '">' + text + '</text>';
+  const cls = fill === '#22303d' ? ' class="port-label"' : '';
+  return '<text' + cls + ' x="' + x + '" y="' + y + '" font-size="' + size + '" fill="' + fill + '" font-weight="' + weight + '" text-anchor="' + anchor + '" opacity="' + opacity + '" font-family="' + family + '">' + text + '</text>';
 };
 
 /* 粗略估算文本宽度（全角按 1em，半角按 0.6em），用于自动拉长区带标签底板避免文字溢出 */
@@ -637,7 +638,7 @@ const K3105_NOTES = (() => {
     [684, '③', '交流接触器', 'KM1 正转 · KM2 反转换相'],
     [992, '④', '热继电器', 'FR 主回路 + 95-96 常闭'],
     [1352, '⑤', '电动机', 'M 三相绕组 U/V/W + PE'],
-  ].map(([cy, no, title, sub]) => '<g class="zone-note">'
+  ].map(([cy, no, title, sub]) => '<g class="zone-note train-only-hint">'
     + pill(38, cy - 25, 208, 48)
     + '<circle cx="62" cy="' + (cy - 1) + '" r="12.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>'
     + '<text x="62" y="' + (cy + 3.6) + '" text-anchor="middle" font-size="12.5" font-weight="900" fill="#2b6cb0">' + no + '</text>'
@@ -646,7 +647,7 @@ const K3105_NOTES = (() => {
   // 右侧控制回路速记（位于 SB1 / SB2 下方）
   const tx = 1562;
   const row = (y, text, o = {}) => '<text x="' + tx + '" y="' + y + '" font-size="' + (o.size || 10.5) + '" font-weight="' + (o.weight || 700) + '" fill="' + (o.fill || '#3a4c5e') + '">' + text + '</text>';
-  const ctrlCard = '<g class="zone-note">' + pill(1548, 1096, 416, 304)
+  const ctrlCard = '<g class="zone-note train-only-hint">' + pill(1548, 1096, 416, 304)
     + '<text x="' + tx + '" y="1126" font-size="13" font-weight="900" fill="#24575e">控制回路速记</text>'
     + '<text x="' + (tx + 88) + '" y="1126" font-size="10.5" font-weight="700" fill="#5d7186">按钮只用常开 · 仅接触器常闭互锁</text>'
     + '<line x1="' + tx + '" y1="1137" x2="1948" y2="1137" stroke="#d3dee8" stroke-width="0.8"/>'
@@ -660,7 +661,7 @@ const K3105_NOTES = (() => {
     + row(1331, '换相：KM2 出线 L1/L3 互换（T1→FR:L3、T3→FR:L1），L2 不变')
     + row(1358, '线色：KM1 出线黄/绿/红；KM2 换相线按所带电源相色（黄/绿/红）')
     + '</g>';
-  const corridor = '<g class="zone-corridor">'
+  const corridor = '<g class="zone-corridor train-only-hint">'
     + '<line x1="1332" y1="48" x2="1332" y2="1552" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>'
     + '<line x1="1524" y1="48" x2="1524" y2="1552" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>'
     + '<text x="1428" y="68" text-anchor="middle" font-size="13" font-weight="900" fill="#4d6275" letter-spacing="2">走线走廊</text>'

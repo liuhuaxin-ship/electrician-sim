@@ -12,7 +12,7 @@ import { getRefSchematic } from './ref-schematics.js';
 const STORAGE_KEY = 'electrician-sim:v1:state';
 const MAX_HISTORY = 80;
 const SOURCE_NAMES = { L1: 'L1 相线', L2: 'L2 相线', L3: 'L3 相线', N: 'N 中性线', PE: 'PE 保护线' };
-const PHASE_COLOR = { L1: '#d9a514', L2: '#1f9a55', L3: '#dc443b', N: '#3f9ee8', PE: '#2f9e44' };
+const PHASE_COLOR = { L1: '#d99000', L2: '#1f9a55', L3: '#dc443b', N: '#0284c7', PE: '#2f9e44' };
 
 const $ = (id) => document.getElementById(id);
 const appEl = $('app');
@@ -443,6 +443,7 @@ function renderWiresLayer() {
       + (selected ? '<path class="wire-select-halo" d="' + d + '"/>' : '')
       + (isLive ? '<path class="wire-glow" d="' + d + '" stroke="' + c.glow + '"/>' : '')
       + halos.map(hd => '<path class="wire-jump-halo" d="' + hd + '"/>').join('')
+      + '<path class="wire-casing" d="' + d + '"/>'
       + '<path class="wire-core" d="' + d + '" stroke="' + c.stroke + '"/>'
       + (c.second ? '<path class="wire-pe-y" d="' + d + '" stroke="' + c.second + '" stroke-dasharray="5 5"/>' : '')
       + '<path class="wire-hit" d="' + d + '" data-wire-id="' + esc(w.id) + '"/>'
@@ -670,11 +671,17 @@ function renderTaskTabs() {
 }
 
 function updateTaskTabsState() {
+  let activeTab = null;
   taskTabs.querySelectorAll('.task-tab').forEach(btn => {
     const on = btn.dataset.task === state.taskId;
     btn.setAttribute('aria-selected', on ? 'true' : 'false');
     btn.tabIndex = on ? 0 : -1;
+    if (on) activeTab = btn;
   });
+  // 隐藏原生滚动条后，切换科目时把当前胶囊滚入可视区（仅横向最近滚动）
+  if (activeTab && typeof activeTab.scrollIntoView === 'function') {
+    try { activeTab.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch (err) { /* ignore */ }
+  }
 }
 
 function buildPalette() {
@@ -1020,17 +1027,37 @@ function renderAllDynamic() {
 /* 提示与确认框                                                        */
 /* ------------------------------------------------------------------ */
 const toastHistory = [];
+const TOAST_MAX = 2;
+function dismissToast(el, immediate = false) {
+  if (!el || !el.parentNode) return;
+  if (el._toastTimer) { clearTimeout(el._toastTimer); el._toastTimer = null; }
+  if (el._toastRemoveTimer) { clearTimeout(el._toastRemoveTimer); el._toastRemoveTimer = null; }
+  if (immediate) { el.remove(); return; }
+  el.classList.add('is-leaving');
+  el._toastRemoveTimer = setTimeout(() => { el._toastRemoveTimer = null; if (el.parentNode) el.remove(); }, 220);
+}
+function clearToasts() {
+  if (!toastStack) return;
+  Array.from(toastStack.children).forEach(el => dismissToast(el, true));
+}
 function toast(message, type = 'info', duration = 2400) {
   const icons = { info: 'ℹ', success: '✓', warn: '!', error: '✕' };
+  if (!toastStack) return;
   toastHistory.push(message);
+  if (toastHistory.length > 80) toastHistory.splice(0, toastHistory.length - 80);
+  // 同类型提示直接替换旧条（如连续点击端子 / 重复操作），不再纵向堆叠
+  Array.from(toastStack.children).forEach(el => { if (el.dataset.toastType === type) dismissToast(el, true); });
+  // 同时最多保留 TOAST_MAX 条：超出时移除最旧的一条
+  while (toastStack.children.length >= TOAST_MAX) dismissToast(toastStack.firstElementChild, true);
   const el = document.createElement('div');
   el.className = 'toast type-' + type;
-  el.innerHTML = '<span class="toast-ico">' + (icons[type] || 'ℹ') + '</span><span>' + esc(message) + '</span>';
+  el.dataset.toastType = type;
+  el.innerHTML = '<span class="toast-ico">' + (icons[type] || 'ℹ') + '</span><span class="toast-msg">' + esc(message) + '</span>';
   toastStack.appendChild(el);
-  while (toastStack.children.length > 4) toastStack.firstElementChild.remove();
-  setTimeout(() => {
+  el._toastTimer = setTimeout(() => {
+    el._toastTimer = null;
     el.classList.add('is-leaving');
-    setTimeout(() => { if (el.parentNode) el.remove(); }, 240);
+    el._toastRemoveTimer = setTimeout(() => { el._toastRemoveTimer = null; if (el.parentNode) el.remove(); }, 220);
   }, duration);
 }
 
@@ -1551,6 +1578,7 @@ function startTimer() {
 
 function switchTask(id) {
   if (!TASKS.some(t => t.id === id) || id === state.taskId) return;
+  clearToasts();
   state.taskId = id;
   state.pendingTerminal = null;
   state.hoverTerminal = null;
