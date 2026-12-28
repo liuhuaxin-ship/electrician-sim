@@ -67,6 +67,13 @@
         <div class="canvas-toolbar" aria-label="接线工具栏">
           <div class="color-group" id="color-palette" role="group" aria-label="线色选择"></div>
           <div class="toolbar-spacer"></div>
+          <div class="zoom-group" role="group" aria-label="画布缩放">
+            <button type="button" id="btn-zoom-out" class="tool-btn zoom-btn" title="缩小画布（-）" aria-label="缩小画布">−</button>
+            <span class="zoom-label" id="zoom-label" aria-live="polite" title="当前画布缩放比例（点击「适配一屏」复位）">100%</span>
+            <button type="button" id="btn-zoom-in" class="tool-btn zoom-btn" title="放大画布（+）" aria-label="放大画布">＋</button>
+            <button type="button" id="btn-zoom-fit" class="tool-btn" title="适配一屏（0）">适配一屏</button>
+          </div>
+          <span class="tool-sep" aria-hidden="true"></span>
           <div class="action-group" role="group" aria-label="编辑与文件">
             <button type="button" id="btn-undo" class="tool-btn" title="撤销 (Ctrl+Z)"><span aria-hidden="true">↶</span> 撤销</button>
             <button type="button" id="btn-redo" class="tool-btn" title="重做 (Ctrl+Y)"><span aria-hidden="true">↷</span> 重做</button>
@@ -115,12 +122,16 @@
     </section>
 
     <aside class="sidebar" id="sidebar" aria-label="任务与检查面板">
-      <div class="side-tabs" id="side-tabs" role="tablist">
-        <button type="button" class="side-tab" data-tab="task" role="tab" aria-selected="true">任务说明</button>
-        <button type="button" class="side-tab" data-tab="diag" role="tab" aria-selected="false">实时诊断</button>
-        <button type="button" class="side-tab" data-tab="check" role="tab" aria-selected="false">检查结果</button>
-        <button type="button" class="side-tab" data-tab="wires" role="tab" aria-selected="false">导线清单 <span class="tab-count" id="wires-count">0</span></button>
-        <button type="button" class="side-tab" data-tab="ref" role="tab" aria-selected="false">参考图纸</button>
+      <button type="button" class="side-rail" id="btn-side-expand" title="展开右侧面板" aria-label="展开右侧面板" aria-expanded="false" aria-controls="side-body"><span class="side-rail-ico" aria-hidden="true">‹</span><span class="side-rail-text">展开面板</span></button>
+      <div class="side-head" id="side-head">
+        <div class="side-tabs" id="side-tabs" role="tablist">
+          <button type="button" class="side-tab" data-tab="task" role="tab" aria-selected="true">任务说明</button>
+          <button type="button" class="side-tab" data-tab="diag" role="tab" aria-selected="false">实时诊断</button>
+          <button type="button" class="side-tab" data-tab="check" role="tab" aria-selected="false">检查结果</button>
+          <button type="button" class="side-tab" data-tab="wires" role="tab" aria-selected="false">导线清单 <span class="tab-count" id="wires-count">0</span></button>
+          <button type="button" class="side-tab" data-tab="ref" role="tab" aria-selected="false">参考图纸</button>
+        </div>
+        <button type="button" class="side-collapse" id="btn-side-collapse" title="收起右侧面板" aria-label="收起右侧面板" aria-expanded="true" aria-controls="side-body"><span aria-hidden="true">›</span></button>
       </div>
       <div class="side-body" id="side-body">
         <section class="side-panel" id="panel-task" role="tabpanel"></section>

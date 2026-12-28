@@ -53,7 +53,7 @@ try {
   const ids = COMPONENTS.map(c => c.id);
   const expectedIds = ['PWR', 'QF1', 'FU1', 'FU2', 'KM1', 'TA1', 'TA2', 'TA3', 'A1', 'A2', 'A3', 'FR', 'SB1', 'SB2', 'M'];
   check('元件清单为 15 个：PWR/QF1/FU1/FU2/KM1/TA1–3/A1–3/FR/SB1/SB2/M', COMPONENTS.length === 15 && expectedIds.every(id => ids.includes(id)), ids.join(','));
-  check('画布为 2000×1760、8px 栅格', BOARD.width === 2000 && BOARD.height === 1760 && BOARD.grid === 8, JSON.stringify(BOARD));
+  check('画布为 2000×1728、8px 栅格', BOARD.width === 2000 && BOARD.height === 1728 && BOARD.grid === 8, JSON.stringify(BOARD));
   check('旧科目残留端子 QF2/KM2/SB3/HL 均不存在', !TERMINALS['QF2:L'] && !TERMINALS['KM2:L1'] && !TERMINALS['SB3:3'] && !TERMINALS['HL1:X1'] && !TERMINALS['HL2:X1'], '发现旧端子');
   check('端子总数为 69 且 ID 唯一', TERMINAL_LIST.length === 69 && new Set(TERMINAL_LIST.map(t => t.id)).size === 69, 'count=' + TERMINAL_LIST.length);
   {
@@ -341,9 +341,9 @@ try {
   const mkFmt = (s) => JSON.stringify({ short: s.shortCircuit, tripped: s.tripped, fault: s.fault && s.fault.kinds, km: { KM1: !!(s.coils && s.coils.KM1.active), KM2: !!(s.coils && s.coils.KM2.active) }, motor: s.motor && [s.motor.running, s.motor.direction, s.motor.rpm] });
   const T1s = getTask('k31-01'), T2s = getTask('k31-02'), T3s = getTask('k31-03'), T5s = getTask('k31-05');
   {
-    const expectBoard = { 'k31-01': [2000, 1480], 'k31-02': [2000, 1480], 'k31-03': [2000, 1480], 'k31-04': [2000, 1760], 'k31-05': [2000, 1600] };
+    const expectBoard = { 'k31-01': [2000, 1480], 'k31-02': [2000, 1480], 'k31-03': [2000, 1480], 'k31-04': [2000, 1728], 'k31-05': [2000, 1536] };
     const boards = TASKS.map(t => t.layout.board);
-    check('多科目布局：5 科布局齐全，画布尺寸 2000×1480（01/02/03）、2000×1760（04）、2000×1600（05）、8px 栅格', TASKS.length === 5 && TASKS.every(t => { const b = expectBoard[t.id]; return !!b && t.layout.board.width === b[0] && t.layout.board.height === b[1] && t.layout.board.grid === 8; }), JSON.stringify(boards.map(b => [b.width, b.height])));
+    check('多科目布局：5 科布局齐全，画布尺寸 2000×1480（01/02/03）、2000×1728（04）、2000×1536（05）、8px 栅格', TASKS.length === 5 && TASKS.every(t => { const b = expectBoard[t.id]; return !!b && t.layout.board.width === b[0] && t.layout.board.height === b[1] && t.layout.board.grid === 8; }), JSON.stringify(boards.map(b => [b.width, b.height])));
     const offGridAll = TASKS.flatMap(t => t.layout.terminalList.filter(p => p.x % 8 !== 0 || p.y % 8 !== 0).map(p => p.id));
     const offEdgeAll = TASKS.flatMap(t => t.layout.terminalList.filter(p => { const r = t.layout.componentById[p.comp].rect; const onV = (p.x === r.x || p.x === r.x + r.w) && p.y >= r.y && p.y <= r.y + r.h; const onH = (p.y === r.y || p.y === r.y + r.h) && p.x >= r.x && p.x <= r.x + r.w; return !onV && !onH; }).map(p => p.id));
     const idsUnique = TASKS.every(t => t.layout.terminalList.length === new Set(t.layout.terminalList.map(p => p.id)).size && t.layout.terminalList.every(p => t.layout.terminals[p.id] === p));

@@ -37,6 +37,12 @@ const btnRef = $('btn-ref');
 const btnExport = $('btn-export');
 const btnImport = $('btn-import');
 const importFile = $('import-file');
+const btnZoomOut = $('btn-zoom-out');
+const btnZoomIn = $('btn-zoom-in');
+const btnZoomFit = $('btn-zoom-fit');
+const zoomLabel = $('zoom-label');
+const btnSideCollapse = $('btn-side-collapse');
+const btnSideExpand = $('btn-side-expand');
 const sideTabs = $('side-tabs');
 const sideBody = $('side-body');
 const panelTask = $('panel-task');
@@ -77,6 +83,7 @@ const state = {
   wiresByTask: Object.fromEntries(TASKS.map(t => [t.id, []])),
   showRef: false,
   sideTab: 'task',               // task | diag | check | wires | ref
+  sideCollapsed: false,          // 右侧信息面板是否收起（收起后画布占满整行）
   // 以下为运行时状态，不持久化
   devices: createDefaultDevices(false),
   sim: null,
@@ -140,6 +147,193 @@ function makeRouter() {
 }
 
 /* ------------------------------------------------------------------ */
+/* 画布视图：缩放 / 平移                                               */
+/* 做法：只改 #board 的 viewBox，不挪动任何 SVG 节点；端子命中仍走 DOM 事件、 */
+/* 坐标换算仍由浏览器按 SVG 用户坐标系完成，所以缩放平移后点击 0 偏移。      */
+/* ------------------------------------------------------------------ */
+const BOARD_ZOOM_MIN = 0.8;
+const BOARD_ZOOM_MAX = 2.5;
+const BOARD_ZOOM_STEP = 1.25;
+// z：相对「适配一屏」的倍率；cx / cy：当前视口中心在画板坐标系中的位置
+const boardView = { z: 1, cx: 0, cy: 0 };
+let boardViewReady = false;
+let boardBase = { x: 0, y: 0, w: 2000, h: 1500, cx: 1000, cy: 750, x0: 0, y0: 0, x1: 2000, y1: 1500 };
+let boardPan = null;             // { pointerId, button, startX, startY, lastX, lastY, moved }
+let spaceHeld = false;           // 空格按下：空格 + 左键拖拽平移
+let suppressBoardClickUntil = 0; // 平移结束后抑制一次 click，避免松手时误接线 / 误选
+let suppressBoardCtxUntil = 0;   // 右键拖拽平移结束后抑制一次 contextmenu，避免误删导线
+
+function isNarrowBoardLayout() {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1100px)').matches;
+}
+// 画板可见内容区（fitCrop 用于裁掉顶部标题条 / 底部多余留白，让默认适配一屏的比例更大）
+function boardContentRect() {
+  const L = currentLayout();
+  const crop = (L && L.fitCrop) || {};
+  const top = clamp(Number(crop.top) || 0, 0, BOARD.height / 2);
+  const bottom = clamp(Number(crop.bottom) || 0, 0, BOARD.height / 2 - top);
+  return { x0: 0, y0: top, x1: BOARD.width, y1: BOARD.height - bottom };
+}
+// 基准视口：桌面端把内容区按画布帧宽高比「包含」居中；单列布局（≤1100px）保持内容区自身宽高比，
+// 这样缩放只改变取景范围，SVG 高度（width:100%; height:auto）不会跳动。
+function computeBoardBase() {
+  const c = boardContentRect();
+  const cw = c.x1 - c.x0, ch = c.y1 - c.y0;
+  const mx = (c.x0 + c.x1) / 2, my = (c.y0 + c.y1) / 2;
+  let vw = cw, vh = ch;
+  if (!isNarrowBoardLayout()) {
+    const fw = canvasFrame.clientWidth, fh = canvasFrame.clientHeight;
+    if (fw > 0 && fh > 0) {
+      const ar = fw / fh;
+      if (cw / ch < ar) vw = ch * ar; else vh = cw / ar;
+    }
+  }
+  return { x: mx - vw / 2, y: my - vh / 2, w: vw, h: vh, cx: mx, cy: my, x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1 };
+}
+function clampBoardCenter() {
+  const x0 = boardBase.x0, x1 = boardBase.x1, y0 = boardBase.y0, y1 = boardBase.y1;
+  const vw = boardBase.w / boardView.z, vh = boardBase.h / boardView.z;
+  const cx0 = (x0 + x1) / 2, cy0 = (y0 + y1) / 2;
+  // 适配一屏（≤100%）始终居中；放大后只要求视口中心仍在内容区内，
+  // 允许视口向内容边缘外适当延伸——这样以光标为中心缩放时，任何内容点（含边缘端子）缩放前后都保持不动
+  if (boardView.z <= 1 + 1e-6) { boardView.cx = cx0; boardView.cy = cy0; return; }
+  boardView.cx = clamp(boardView.cx, x0, x1);
+  boardView.cy = clamp(boardView.cy, y0, y1);
+}
+function updateZoomLabel() {
+  const pct = Math.round(boardView.z * 100);
+  if (zoomLabel) zoomLabel.textContent = pct + '%';
+  if (btnZoomOut) btnZoomOut.disabled = boardView.z <= BOARD_ZOOM_MIN + 0.001;
+  if (btnZoomIn) btnZoomIn.disabled = boardView.z >= BOARD_ZOOM_MAX - 0.001;
+}
+function renderBoardView() {
+  if (!BOARD) return;
+  clampBoardCenter();
+  const vw = boardBase.w / boardView.z, vh = boardBase.h / boardView.z;
+  const vx = boardView.cx - vw / 2, vy = boardView.cy - vh / 2;
+  boardEl.setAttribute('viewBox', vx.toFixed(2) + ' ' + vy.toFixed(2) + ' ' + vw.toFixed(2) + ' ' + vh.toFixed(2));
+  updateZoomLabel();
+}
+// reset=true 时回到「适配一屏」（100%）；否则保留当前倍率与中心，仅按新尺寸重算基准视口
+function syncBoardView(reset = false) {
+  if (!BOARD) return;
+  boardBase = computeBoardBase();
+  if (reset || !boardViewReady) {
+    boardView.z = 1; boardView.cx = boardBase.cx; boardView.cy = boardBase.cy; boardViewReady = true;
+  }
+  renderBoardView();
+}
+function resetBoardView() {
+  boardView.z = 1; boardView.cx = boardBase.cx; boardView.cy = boardBase.cy;
+  renderBoardView();
+}
+// 客户端坐标 → 画板坐标（SVG 用户坐标系，缩放 / 平移后自动 0 偏移）
+function clientToBoard(clientX, clientY) {
+  const ctm = boardEl.getScreenCTM ? boardEl.getScreenCTM() : null;
+  if (!ctm) return null;
+  try {
+    const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+    return { x: pt.x, y: pt.y };
+  } catch (err) { return null; }
+}
+function boardScale() {
+  const ctm = boardEl.getScreenCTM ? boardEl.getScreenCTM() : null;
+  const s = ctm && ctm.a ? ctm.a : 1;
+  return s > 0 ? s : 1;
+}
+// 以视口内某客户端点为中心缩放：缩放前后该点下的画板坐标保持不变
+function zoomBoardAt(factor, clientX, clientY) {
+  if (!BOARD) return;
+  const z0 = boardView.z;
+  const z1 = clamp(z0 * factor, BOARD_ZOOM_MIN, BOARD_ZOOM_MAX);
+  if (Math.abs(z1 - z0) < 1e-4) { updateZoomLabel(); return; }
+  const anchor = (clientX == null || clientY == null) ? null : clientToBoard(clientX, clientY);
+  if (anchor) {
+    boardView.cx = anchor.x - (anchor.x - boardView.cx) * (z0 / z1);
+    boardView.cy = anchor.y - (anchor.y - boardView.cy) * (z0 / z1);
+  } else {
+    boardView.cx = boardBase.cx + (boardView.cx - boardBase.cx) * (z0 / z1);
+    boardView.cy = boardBase.cy + (boardView.cy - boardBase.cy) * (z0 / z1);
+  }
+  boardView.z = z1;
+  renderBoardView();
+}
+function zoomBoardCenter(factor) {
+  zoomBoardAt(factor, null, null);
+}
+// 按屏幕像素平移（拖拽方向与内容移动方向一致）
+function panBoardByPx(dx, dy) {
+  if (!BOARD) return;
+  const s = boardScale();
+  boardView.cx -= dx / s;
+  boardView.cy -= dy / s;
+  renderBoardView();
+}
+function onBoardWheel(e) {
+  if (refView.open || !modal.hidden) return;
+  if (e.target && e.target.closest && e.target.closest('.ref-lightbox, .modal-backdrop')) return;
+  // 单列布局页面本身纵向滚动：普通滚轮留给页面，仅捏合 / Ctrl+滚轮缩放画布
+  if (isNarrowBoardLayout() && !e.ctrlKey) return;
+  e.preventDefault();
+  const unit = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? 100 : 1);
+  const delta = clamp(e.deltaY * unit, -240, 240);
+  zoomBoardAt(Math.exp(-delta * 0.0018), e.clientX, e.clientY);
+}
+function isEditableTarget(t) {
+  if (!t || !t.closest) return false;
+  return !!t.closest('input, textarea, select, button, a, [contenteditable="true"]');
+}
+function onBoardPointerDown(e) {
+  if (refView.open || !modal.hidden || boardPan) return;
+  if (e.pointerType === 'touch') return;
+  const wantMiddle = e.button === 1;
+  const wantRight = e.button === 2;
+  const wantSpaceLeft = e.button === 0 && spaceHeld;
+  if (!wantMiddle && !wantRight && !wantSpaceLeft) return;
+  if (wantSpaceLeft && isEditableTarget(e.target)) return;
+  e.preventDefault();
+  boardPan = { pointerId: e.pointerId, button: e.button, startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY, moved: false };
+  clearHover();
+  canvasFrame.classList.add('is-panning');
+  try { if (canvasFrame.setPointerCapture) canvasFrame.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+}
+function onBoardPointerMove(e) {
+  if (!boardPan || e.pointerId !== boardPan.pointerId) return;
+  const dx = e.clientX - boardPan.lastX, dy = e.clientY - boardPan.lastY;
+  boardPan.lastX = e.clientX; boardPan.lastY = e.clientY;
+  if (!boardPan.moved && Math.hypot(e.clientX - boardPan.startX, e.clientY - boardPan.startY) > 4) boardPan.moved = true;
+  if (dx || dy) panBoardByPx(dx, dy);
+}
+function endBoardPan(e) {
+  if (!boardPan) return;
+  if (e && e.pointerId != null && e.pointerId !== boardPan.pointerId) return;
+  const pan = boardPan;
+  boardPan = null;
+  canvasFrame.classList.remove('is-panning');
+  if (e && e.type === 'pointercancel') pan.moved = true;
+  try { if (canvasFrame.releasePointerCapture) canvasFrame.releasePointerCapture(pan.pointerId); } catch (err) { /* ignore */ }
+  // 右键：只有「拖动过」才拦截随后的 contextmenu；原地右键仍交给导线删除逻辑
+  if (pan.button === 2 && pan.moved) suppressBoardCtxUntil = performance.now() + 600;
+  // 空格 + 左键（或任何拖动过的平移）松手后抑制一次 click，避免误触端子接线 / 器件开关
+  if (pan.button === 0 || pan.moved) suppressBoardClickUntil = performance.now() + 400;
+}
+function onBoardClickCapture(e) {
+  if (performance.now() < suppressBoardClickUntil) {
+    suppressBoardClickUntil = 0;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+function onBoardContextMenuCapture(e) {
+  if (performance.now() < suppressBoardCtxUntil) {
+    suppressBoardCtxUntil = 0;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+
+
+/* ------------------------------------------------------------------ */
 /* 持久化                                                              */
 /* ------------------------------------------------------------------ */
 function sanitizeStoredWires(raw, usedIds, seenPairs, T) {
@@ -178,6 +372,7 @@ function hydrateState() {
   state.taskId = taskIds.has(parsed.taskId) ? parsed.taskId : 'k31-04';
   state.selectedColor = WIRE_COLOR_BY_KEY[parsed.wireColor] ? parsed.wireColor : 'L1';
   state.showRef = state.mode === 'learning' && !!parsed.showRef;
+  state.sideCollapsed = !!parsed.sideCollapsed;
 
   let source = parsed.wiresByTask;
   if (!source || typeof source !== 'object') {
@@ -209,6 +404,7 @@ function saveState() {
       taskId: state.taskId,
       wireColor: state.selectedColor,
       showRef: state.showRef,
+      sideCollapsed: state.sideCollapsed,
       wiresByTask: state.wiresByTask,
       nextId: wireSeq,
     };
@@ -282,6 +478,7 @@ function runSimulation(options = {}) {
         const msg = isExam()
           ? '保护动作：断路器已跳闸并弹回 OFF'
           : '短路保护：' + trippedNew.join('、') + ' 已跳闸并弹回 OFF';
+        clearToasts();
         toast(msg, 'error', 3600);
       }
     } else if (!quiet) {
@@ -289,6 +486,7 @@ function runSimulation(options = {}) {
       const msg = isExam()
         ? '接线故障：请排查接线错误'
         : '接线故障：' + ((sim.fault && sim.fault.label) || '接线错误') + '，请查看故障提示';
+      clearToasts();
       toast(msg, 'error', 3600);
     }
   } else {
@@ -441,9 +639,9 @@ function renderWiresLayer() {
     const cls = 'wire' + (isLive ? ' is-live' : '') + (selected ? ' is-selected' : '');
     return '<g class="' + cls + '" data-wire-id="' + esc(w.id) + '">'
       + (selected ? '<path class="wire-select-halo" d="' + d + '"/>' : '')
-      + (isLive ? '<path class="wire-glow" d="' + d + '" stroke="' + c.glow + '"/>' : '')
       + halos.map(hd => '<path class="wire-jump-halo" d="' + hd + '"/>').join('')
       + '<path class="wire-casing" d="' + d + '"/>'
+      + (isLive ? '<path class="wire-glow" d="' + d + '" stroke="' + c.glow + '"/>' : '')
       + '<path class="wire-core" d="' + d + '" stroke="' + c.stroke + '"/>'
       + (c.second ? '<path class="wire-pe-y" d="' + d + '" stroke="' + c.second + '" stroke-dasharray="5 5"/>' : '')
       + '<path class="wire-hit" d="' + d + '" data-wire-id="' + esc(w.id) + '"/>'
@@ -517,8 +715,11 @@ function renderOverlay() {
       + '</g>';
   }
 
-  // 短路故障点红圈
-  if (state.fault) {
+  // 短路故障点红圈：考场模式下，非跳闸类接线故障在点击「检查接线」前不落点定位到故障导线（避免直接泄题）；
+  // 实时短路跳闸属于器件机械反馈，照常标出；检查后再改动接线会清空 checkResult，红圈随之隐藏
+  const examFaultPending = isExam() && state.fault && !state.fault.trip
+    && !(state.checkResult && state.checkResult.wireSig === wiresSignature(currentWires()));
+  if (state.fault && !examFaultPending) {
     const label = isExam() ? (state.fault.trip ? '短路跳闸' : '接线故障') : (state.fault.label || '短路');
     const pts = getFaultPoints(state.fault);
     for (const p of pts) {
@@ -552,7 +753,7 @@ function renderFaultBanner() {
   if (isExam()) {
     faultBanner.innerHTML = state.fault.trip
       ? '<span class="fb-icon">!</span><span><strong>短路跳闸</strong>：保护断路器已跳闸并弹回 OFF，请排查短接线后重新合闸。</span>'
-      : '<span class="fb-icon">!</span><span><strong>接线故障</strong>：检测到零地混接等致命接线错误，未伴随相线短路，断路器不会跳闸。PE 保护线严禁与 N 工作零线混接，请检查零排 / 地排以及插座 N、PE 端后重新验证。</span>';
+      : '<span class="fb-icon">!</span><span><strong>接线故障</strong>：检测到接线故障，请自行排查后重新验证。</span>';
   } else {
     faultBanner.innerHTML = '<span class="fb-icon">!</span><span>' + esc(state.fault.message) + '</span>';
   }
@@ -955,6 +1156,25 @@ function renderRefPanel() {
     + examNote + points;
 }
 
+// 右侧面板收起 / 展开：收起时 .layout 变为「画布 + 细竖条」，画布自动占满整行
+function applySidebarState() {
+  const collapsed = !!state.sideCollapsed;
+  const layoutEl = document.querySelector('.layout');
+  const sidebarEl = $('sidebar');
+  if (layoutEl) layoutEl.classList.toggle('side-collapsed', collapsed);
+  if (sidebarEl) sidebarEl.classList.toggle('is-collapsed', collapsed);
+  if (btnSideCollapse) btnSideCollapse.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  if (btnSideExpand) btnSideExpand.setAttribute('aria-expanded', collapsed ? 'true' : 'false');
+}
+function setSideCollapsed(flag) {
+  const next = !!flag;
+  if (!!state.sideCollapsed === next) return;
+  state.sideCollapsed = next;
+  applySidebarState();
+  saveState();
+  syncBoardView(false); // 画布宽度变化：按新尺寸重算基准视口，保持当前缩放倍率与取景中心
+}
+
 function renderPanels() {
   sideTabs.querySelectorAll('.side-tab').forEach(btn => {
     const on = btn.dataset.tab === state.sideTab;
@@ -1028,37 +1248,62 @@ function renderAllDynamic() {
 /* ------------------------------------------------------------------ */
 const toastHistory = [];
 const TOAST_MAX = 2;
-function dismissToast(el, immediate = false) {
-  if (!el || !el.parentNode) return;
+const TOAST_LEAVE_MS = 220;
+// 低优先级（info / success）先被淘汰；warn / error 只有在同优先级或高优先级提示到来时才会让位
+const TOAST_RANK = { info: 1, success: 1, warn: 2, error: 3 };
+
+// 立刻移除一条提示并清理它的计时器（旧版独立的 dismissToast 已并入这里的队列逻辑）
+function removeToast(el) {
+  if (!el) return;
   if (el._toastTimer) { clearTimeout(el._toastTimer); el._toastTimer = null; }
   if (el._toastRemoveTimer) { clearTimeout(el._toastRemoveTimer); el._toastRemoveTimer = null; }
-  if (immediate) { el.remove(); return; }
-  el.classList.add('is-leaving');
-  el._toastRemoveTimer = setTimeout(() => { el._toastRemoveTimer = null; if (el.parentNode) el.remove(); }, 220);
+  if (el.parentNode) el.remove();
 }
 function clearToasts() {
   if (!toastStack) return;
-  Array.from(toastStack.children).forEach(el => dismissToast(el, true));
+  Array.from(toastStack.children).forEach(removeToast);
+}
+// 重新开始某条提示的停留计时（用于同文案去重后延长展示）
+function armToastTimer(el, duration) {
+  if (el._toastTimer) { clearTimeout(el._toastTimer); el._toastTimer = null; }
+  if (el._toastRemoveTimer) { clearTimeout(el._toastRemoveTimer); el._toastRemoveTimer = null; }
+  el.classList.remove('is-leaving');
+  el._toastTimer = setTimeout(() => {
+    el._toastTimer = null;
+    el.classList.add('is-leaving');
+    el._toastRemoveTimer = setTimeout(() => { el._toastRemoveTimer = null; if (el.parentNode) el.remove(); }, TOAST_LEAVE_MS);
+  }, duration);
 }
 function toast(message, type = 'info', duration = 2400) {
   const icons = { info: 'ℹ', success: '✓', warn: '!', error: '✕' };
   if (!toastStack) return;
-  toastHistory.push(message);
+  const text = String(message ?? '');
+  const kind = icons[type] ? type : 'info';
+  toastHistory.push(text);
   if (toastHistory.length > 80) toastHistory.splice(0, toastHistory.length - 80);
-  // 同类型提示直接替换旧条（如连续点击端子 / 重复操作），不再纵向堆叠
-  Array.from(toastStack.children).forEach(el => { if (el.dataset.toastType === type) dismissToast(el, true); });
-  // 同时最多保留 TOAST_MAX 条：超出时移除最旧的一条
-  while (toastStack.children.length >= TOAST_MAX) dismissToast(toastStack.firstElementChild, true);
+  // 仍在显示的条目（正在淡出的 is-leaving 条目不占名额）
+  const active = () => Array.from(toastStack.children).filter(el => !el.classList.contains('is-leaving'));
+  // ① 同文案去重：同一条提示仍在显示时不新增条目，只重置停留计时
+  const sameMsg = Array.from(toastStack.children).find(el => el.dataset.toastMsg === text);
+  if (sameMsg && !sameMsg.classList.contains('is-leaving')) { armToastTimer(sameMsg, duration); return; }
+  // ② 同类型替换：同类提示只留最新一条（如连续点击端子 / 重复操作），不再纵向堆叠
+  active().forEach(el => { if (el.dataset.toastType === kind) removeToast(el); });
+  // ③ 数量上限：按「仍在显示」的条数统计，超出时优先淘汰低优先级里最旧的一条，保护 error / warn 不被瞬时顶掉
+  const rank = TOAST_RANK[kind] || 1;
+  let shown = active();
+  while (shown.length >= TOAST_MAX) {
+    const low = shown.filter(el => (TOAST_RANK[el.dataset.toastType] || 1) < rank);
+    const victim = low.length ? low[0] : shown[0];
+    removeToast(victim);
+    shown = active();
+  }
   const el = document.createElement('div');
-  el.className = 'toast type-' + type;
-  el.dataset.toastType = type;
-  el.innerHTML = '<span class="toast-ico">' + (icons[type] || 'ℹ') + '</span><span class="toast-msg">' + esc(message) + '</span>';
+  el.className = 'toast type-' + kind;
+  el.dataset.toastType = kind;
+  el.dataset.toastMsg = text;
+  el.innerHTML = '<span class="toast-ico">' + icons[kind] + '</span><span class="toast-msg">' + esc(text) + '</span>';
   toastStack.appendChild(el);
-  el._toastTimer = setTimeout(() => {
-    el._toastTimer = null;
-    el.classList.add('is-leaving');
-    el._toastRemoveTimer = setTimeout(() => { el._toastRemoveTimer = null; if (el.parentNode) el.remove(); }, 220);
-  }, duration);
+  armToastTimer(el, duration);
 }
 
 function openConfirm(opts) {
@@ -1603,6 +1848,7 @@ function switchTask(id) {
 function setMode(mode) {
   if (mode !== 'learning' && mode !== 'exam') return;
   if (mode === state.mode) return;
+  clearToasts(); // 切模式前先清空旧提示，防止学习模式的提示残留进考场
   state.mode = mode;
   state.pendingTerminal = null;
   state.hoverTerminal = null;
@@ -1811,6 +2057,17 @@ function onGlobalKeyDown(e) {
   const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable);
   if (typing) return;
   const ctrl = e.ctrlKey || e.metaKey;
+  if (e.key === ' ' || e.code === 'Space') {
+    // 空格按住 = 平移修饰键（空格 + 左键拖拽画布）；焦点在按钮 / 器件上时交给它们自己处理
+    spaceHeld = true;
+    const ae = document.activeElement;
+    if (ae === document.body || ae === document.documentElement || ae === boardEl || ae === canvasFrame) e.preventDefault();
+  }
+  if (!ctrl && !e.altKey) {
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBoardCenter(BOARD_ZOOM_STEP); return; }
+    if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBoardCenter(1 / BOARD_ZOOM_STEP); return; }
+    if (e.key === '0') { e.preventDefault(); resetBoardView(); return; }
+  }
   if (ctrl && !e.altKey) {
     const k = String(e.key || '').toLowerCase();
     if (k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
@@ -1828,6 +2085,10 @@ function onGlobalKeyDown(e) {
     }
     clearHover();
   }
+}
+
+function onGlobalKeyUp(e) {
+  if (e.key === ' ' || e.code === 'Space') spaceHeld = false;
 }
 
 function bindEvents() {
@@ -1865,6 +2126,11 @@ function bindEvents() {
     importFile.value = '';
     await handleImportFile(file);
   });
+  btnZoomOut.addEventListener('click', () => zoomBoardCenter(1 / BOARD_ZOOM_STEP));
+  btnZoomIn.addEventListener('click', () => zoomBoardCenter(BOARD_ZOOM_STEP));
+  btnZoomFit.addEventListener('click', () => resetBoardView());
+  if (btnSideCollapse) btnSideCollapse.addEventListener('click', () => setSideCollapsed(true));
+  if (btnSideExpand) btnSideExpand.addEventListener('click', () => setSideCollapsed(false));
 
   sideTabs.addEventListener('click', (e) => {
     const btn = e.target.closest ? e.target.closest('.side-tab') : null;
@@ -1902,6 +2168,16 @@ function bindEvents() {
   layerWires.addEventListener('click', onWiresClick);
   layerWires.addEventListener('contextmenu', onWiresContextMenu);
   boardEl.addEventListener('click', onBoardClick);
+  // 画布视图：滚轮缩放 + 中键 / 右键 / 空格+左键拖拽平移
+  canvasFrame.addEventListener('wheel', onBoardWheel, { passive: false });
+  canvasFrame.addEventListener('pointerdown', onBoardPointerDown);
+  canvasFrame.addEventListener('pointermove', onBoardPointerMove);
+  canvasFrame.addEventListener('pointerup', endBoardPan);
+  canvasFrame.addEventListener('pointercancel', endBoardPan);
+  canvasFrame.addEventListener('click', onBoardClickCapture, true);
+  canvasFrame.addEventListener('contextmenu', onBoardContextMenuCapture, true);
+  canvasFrame.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+  canvasFrame.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
 
   layerComponents.addEventListener('click', onComponentsClick);
   layerComponents.addEventListener('pointerdown', onComponentsPointerDown);
@@ -1913,6 +2189,8 @@ function bindEvents() {
   window.addEventListener('blur', releaseActiveButton);
 
   window.addEventListener('keydown', onGlobalKeyDown);
+  window.addEventListener('keyup', onGlobalKeyUp);
+  window.addEventListener('blur', () => { spaceHeld = false; if (boardPan) endBoardPan(); });
 
   modalCancel.addEventListener('click', () => closeModal());
   modalConfirm.addEventListener('click', () => {
@@ -1950,8 +2228,8 @@ function buildStaticSvg() {
   const L = currentLayout();
   const task = currentTask();
   $('svg-defs').innerHTML = L.renderDefs() + (L.extraDefs || '');
-  boardEl.setAttribute('viewBox', '0 0 ' + L.board.width + ' ' + L.board.height);
   boardEl.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  syncBoardView(true); // 切换科目后回到「适配一屏」（viewBox 由画布视图统一维护）
   boardEl.setAttribute('aria-label', task.badge + ' ' + task.title + ' 接线图');
   layerBoard.innerHTML = L.renderBoardBase();
   layerComponents.innerHTML = L.renderComponents();
@@ -2019,13 +2297,16 @@ function syncTopShellHeight() {
 function init() {
   hydrateState();
   applyLayout();
+  applySidebarState();
   buildStaticSvg();
   buildPalette();
   renderTaskTabs();
   syncTopShellHeight();
   const shell = document.querySelector('.top-shell');
   if (shell && typeof ResizeObserver === 'function') new ResizeObserver(syncTopShellHeight).observe(shell);
-  window.addEventListener('resize', syncTopShellHeight);
+  // 画布帧尺寸变化（窗口缩放、侧栏收起/展开、跨 1100px 断点、地址栏显隐）后重算基准视口
+  if (canvasFrame && typeof ResizeObserver === 'function') new ResizeObserver(() => { if (BOARD) syncBoardView(false); }).observe(canvasFrame);
+  window.addEventListener('resize', () => { syncTopShellHeight(); if (BOARD) syncBoardView(false); });
   bindEvents();
   resetTimer();
   startTimer();
@@ -2039,7 +2320,7 @@ function init() {
 window.__elecSim = {
   getState: () => ({
     mode: state.mode, taskId: state.taskId, selectedColor: state.selectedColor,
-    showRef: state.showRef, sideTab: state.sideTab,
+    showRef: state.showRef, sideTab: state.sideTab, sideCollapsed: !!state.sideCollapsed,
     refSchematic: (getRefSchematic(state.taskId) || {}).id || null,
     lightboxOpen: refView.open,
     layoutId: currentTask().layout.id,
@@ -2121,6 +2402,21 @@ window.__elecSim = {
   },
   toastLog: () => [...toastStack.querySelectorAll('.toast')].map(el => el.textContent),
   toastHistory: () => [...toastHistory],
+  // 画布视图（缩放 / 平移）与侧栏折叠：供自动化验证命中 0 偏移与控制条状态
+  boardView: () => ({
+    z: boardView.z, cx: boardView.cx, cy: boardView.cy,
+    label: zoomLabel ? zoomLabel.textContent : '',
+    viewBox: boardEl.getAttribute('viewBox'),
+    base: { x: boardBase.x, y: boardBase.y, w: boardBase.w, h: boardBase.h },
+  }),
+  clientToBoard: (x, y) => clientToBoard(x, y),
+  zoomAt: (factor, clientX, clientY) => zoomBoardAt(factor, clientX, clientY),
+  zoomCenter: (factor) => zoomBoardCenter(factor),
+  resetView: () => resetBoardView(),
+  panBy: (dx, dy) => panBoardByPx(dx, dy),
+  setSideCollapsed: (flag) => setSideCollapsed(flag),
+  toast: (m, t, d) => toast(m, t, d),
+  clearToasts: () => clearToasts(),
 };
 
 init();

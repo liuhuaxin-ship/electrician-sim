@@ -1,9 +1,9 @@
 // components.js — 固定布局、端子元数据与高精度 SVG 拟物元件渲染
-// K31-04 布局（对照纸质图纸）：2000×1760；左列主回路自上而下（PWR+QF1 → FU1 → KM1 → TA/A → FR → M），
+// K31-04 布局（对照纸质图纸）：2000×1728（上下留白已收紧，配合视图 fitCrop 让默认适配一屏比例更大）；左列主回路自上而下（PWR+QF1 → FU1 → KM1 → TA/A → FR → M），
 // 右列控制回路自上而下（FU2 → SB2 停止 → SB1 启动），中间留出控制线走线走廊回到 KM1 线圈/自锁与 FR 95-96。
 // 行距：相邻两排元件之间留 96–112px 纵向通道，供主回路/控制回线折弯。
 
-export const BOARD = { width: 2000, height: 1760, grid: 8 };
+export const BOARD = { width: 2000, height: 1728, grid: 8 };
 
 /** 导线颜色定义：六种线色严格对应国标习惯与本项目判定口径 */
 export const WIRE_COLORS = [
@@ -316,13 +316,22 @@ export function renderBoardBase() {
     return tw;
   };
   // —— 图纸对应分区：左列主回路 / 中间走线走廊 / 右列控制回路 ——
-  const zone = (x, y, w, h, fill, tagX, tag, tagFill) => {
+  // 区带标签：完整版（含走线顺序等学习提示，归入 train-only-hint，考场隐藏）+ 中性区名版（仅考场显示）
+  const zone = (x, y, w, h, fill, tagX, tag, tagFill, neutralTag) => {
     const tagW = Math.ceil(estW(tag, 14)) + 36;
+    const neutral = neutralTag || '';
+    const nW = Math.ceil(estW(neutral, 14)) + 36;
     return `
     <g class="zone-frame">
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${fill}" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="10 8"/>
-      <rect class="zone-tag" x="${tagX}" y="${y + 8}" width="${tagW}" height="30" rx="15" fill="${tagFill}" stroke="#ffffff" stroke-width="1" opacity="0.94"/>
-      <text x="${tagX + 18}" y="${y + 29.5}" font-size="14" font-weight="800" fill="#ffffff" letter-spacing="0.2">${tag}</text>
+      <g class="zone-tag-full train-only-hint">
+        <rect class="zone-tag" x="${tagX}" y="${y + 8}" width="${tagW}" height="30" rx="15" fill="${tagFill}" stroke="#ffffff" stroke-width="1" opacity="0.94"/>
+        <text x="${tagX + 18}" y="${y + 29.5}" font-size="14" font-weight="800" fill="#ffffff" letter-spacing="0.2">${tag}</text>
+      </g>
+      <g class="zone-tag-neutral">
+        <rect class="zone-tag" x="${tagX}" y="${y + 8}" width="${nW}" height="30" rx="15" fill="${tagFill}" stroke="#ffffff" stroke-width="1" opacity="0.94"/>
+        <text x="${tagX + 18}" y="${y + 29.5}" font-size="14" font-weight="800" fill="#ffffff" letter-spacing="0.2">${neutral}</text>
+      </g>
     </g>`;
   };
   // 左侧主回路 6 步速记（对应纸质图纸自上而下；每块带浅色底板，避免压在导轨上看不清）
@@ -374,13 +383,13 @@ export function renderBoardBase() {
     <rect x="0" y="0" width="${BOARD.width}" height="${BOARD.height}" fill="url(#grid80)"/>
     <rect x="8" y="8" width="${BOARD.width - 16}" height="${BOARD.height - 16}" rx="8" fill="none" stroke="#c7d0d9" stroke-width="1.2"/>
     <rect x="0" y="0" width="${BOARD.width}" height="28" fill="#e7ebef" opacity="0.65"/>
-    <text x="24" y="20" font-size="13" fill="#5c6b7a" font-weight="700" letter-spacing="0.6">K31-04 · 带熔断器（断路器）、仪表、电流互感器的三相异步电动机电路 · 左列主回路 / 右列控制回路 · 8px 栅格 / 正交布线</text>
+    <text x="24" y="20" font-size="13" fill="#5c6b7a" font-weight="700" letter-spacing="0.6">K31-04 · 带熔断器（断路器）、仪表、电流互感器的三相异步电动机电路<tspan class="train-only-hint"> · 左列主回路 / 右列控制回路 · 8px 栅格 / 正交布线</tspan></text>
     ${rails}
-    ${zone(24, 40, 1296, 1704, 'rgba(43, 123, 240, 0.028)', 720, '主回路（左列）· PWR + QF1 → FU1 → KM1 → TA1–3 / A1–3 → FR → M', '#2b6cb0')}
-    ${zone(1536, 40, 440, 1704, 'rgba(20, 150, 130, 0.03)', 1552, '控制回路（右列）· FU2 → SB2 停止 → SB1 启动', '#14857a')}
+    ${zone(24, 36, 1296, 1676, 'rgba(43, 123, 240, 0.028)', 720, '主回路（左列）· PWR + QF1 → FU1 → KM1 → TA1–3 / A1–3 → FR → M', '#2b6cb0', '主回路')}
+    ${zone(1536, 36, 440, 1676, 'rgba(20, 150, 130, 0.03)', 1552, '控制回路（右列）· FU2 → SB2 停止 → SB1 启动', '#14857a', '控制回路')}
     <g class="zone-corridor train-only-hint">
-      <line x1="1332" y1="48" x2="1332" y2="1736" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>
-      <line x1="1524" y1="48" x2="1524" y2="1736" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>
+      <line x1="1332" y1="44" x2="1332" y2="1704" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>
+      <line x1="1524" y1="44" x2="1524" y2="1704" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>
       <text x="1428" y="68" text-anchor="middle" font-size="13" font-weight="900" fill="#4d6275" letter-spacing="2">走线走廊</text>
       <text x="1428" y="88" text-anchor="middle" font-size="10.8" font-weight="700" fill="#7a8c9c">控制线回左列：</text>
       <text x="1428" y="103" text-anchor="middle" font-size="10.8" font-weight="700" fill="#7a8c9c">KM1 线圈 / 自锁 · FR 95-96</text>

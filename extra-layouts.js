@@ -1,5 +1,5 @@
 // extra-layouts.js — K31-01 / K31-02 / K31-03 / K31-05 四个科目的布局、端子表与 SVG 渲染
-// 统一 2000×1480 画布；K31-03 / K31-05 沿用「左主右控」，K31-01 / K31-02 按图纸自左向右排布。
+// 统一 2000 宽画布（K31-01/02/03 高 1480，K31-05 上下留白收紧为 1536）；K31-03 / K31-05 沿用「左主右控」，K31-01 / K31-02 按图纸自左向右排布。
 import { renderDefs, WIRE_COLORS } from './components.js';
 
 const BOARD = { width: 2000, height: 1480, grid: 8 };
@@ -189,19 +189,25 @@ function renderBoardBase(def) {
     '<g class="din-rail"><rect x="24" y="' + (cy - 15 + 3) + '" width="' + (B.width - 48) + '" height="30" rx="3" fill="#5e6b78" opacity="0.18"/>'
     + '<rect x="24" y="' + (cy - 15) + '" width="' + (B.width - 48) + '" height="30" rx="3" fill="url(#railMetal)" stroke="#8e9aa7" stroke-width="1"/>'
     + '<rect x="26" y="' + (cy - 13) + '" width="' + (B.width - 52) + '" height="26" fill="url(#railSlots)" opacity="0.86"/></g>').join('');
+  // 区带标签双版本：完整版（含走线顺序等学习提示，归入 train-only-hint，考场隐藏）+ 中性区名版（z.neutral，仅考场显示）
   const zones = (def.zones || []).map(z => {
     const tw = Math.ceil(estW(z.tag, 14)) + 36;
     const tx = z.tagX != null ? z.tagX : z.x + 16;
+    const neutral = z.neutral || '';
+    const nw = Math.ceil(estW(neutral, 14)) + 36;
+    const tagFill = z.tagFill || '#3f6f9f';
     return '<g class="zone-frame"><rect x="' + z.x + '" y="' + z.y + '" width="' + z.w + '" height="' + z.h + '" rx="14" fill="' + (z.fill || 'rgba(43,123,240,0.028)') + '" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="10 8"/>'
-      + '<rect class="zone-tag" x="' + tx + '" y="' + (z.y + 8) + '" width="' + tw + '" height="30" rx="15" fill="' + (z.tagFill || '#3f6f9f') + '" stroke="#ffffff" stroke-width="1" opacity="0.94"/>'
-      + '<text x="' + (tx + 18) + '" y="' + (z.y + 29.5) + '" font-size="14" font-weight="800" fill="#ffffff" letter-spacing="0.2">' + z.tag + '</text></g>';
+      + '<g class="zone-tag-full train-only-hint"><rect class="zone-tag" x="' + tx + '" y="' + (z.y + 8) + '" width="' + tw + '" height="30" rx="15" fill="' + tagFill + '" stroke="#ffffff" stroke-width="1" opacity="0.94"/>'
+      + '<text x="' + (tx + 18) + '" y="' + (z.y + 29.5) + '" font-size="14" font-weight="800" fill="#ffffff" letter-spacing="0.2">' + z.tag + '</text></g>'
+      + '<g class="zone-tag-neutral"><rect class="zone-tag" x="' + tx + '" y="' + (z.y + 8) + '" width="' + nw + '" height="30" rx="15" fill="' + tagFill + '" stroke="#ffffff" stroke-width="1" opacity="0.94"/>'
+      + '<text x="' + (tx + 18) + '" y="' + (z.y + 29.5) + '" font-size="14" font-weight="800" fill="#ffffff" letter-spacing="0.2">' + neutral + '</text></g></g>';
   }).join('');
   return '<rect x="0" y="0" width="' + B.width + '" height="' + B.height + '" fill="#eef1f4"/>'
     + '<rect x="0" y="0" width="' + B.width + '" height="' + B.height + '" fill="url(#grid8)"/>'
     + '<rect x="0" y="0" width="' + B.width + '" height="' + B.height + '" fill="url(#grid80)"/>'
     + '<rect x="8" y="8" width="' + (B.width - 16) + '" height="' + (B.height - 16) + '" rx="8" fill="none" stroke="#c7d0d9" stroke-width="1.2"/>'
     + '<rect x="0" y="0" width="' + B.width + '" height="28" fill="#e7ebef" opacity="0.65"/>'
-    + '<text x="24" y="20" font-size="13" fill="#5c6b7a" font-weight="700" letter-spacing="0.6">' + def.boardTitle + '</text>'
+    + '<text x="24" y="20" font-size="13" fill="#5c6b7a" font-weight="700" letter-spacing="0.6">' + def.boardTitle + (def.boardTitleHint ? '<tspan class="train-only-hint">' + def.boardTitleHint + '</tspan>' : '') + '</text>'
     + rails + zones
     + (def.notes || '');
 }
@@ -584,7 +590,7 @@ function buildLayout(def) {
   const terminals = Object.fromEntries(terminalList.map(p => [p.id, p]));
   const obstacles = components.map(c => ({ id: c.id, ...c.rect }));
   return {
-    id: def.id, kind: def.kind, board: { width: BOARD.width, height: def.height || BOARD.height, grid: BOARD.grid }, components, componentById, terminalList, terminals, obstacles,
+    id: def.id, kind: def.kind, board: { width: BOARD.width, height: def.height || BOARD.height, grid: BOARD.grid }, fitCrop: def.fitCrop || null, components, componentById, terminalList, terminals, obstacles,
     sourceKinds: def.sourceKinds,
     renderBoardBase: () => renderBoardBase(def),
     renderComponents: () => components.map(c => RENDERERS[c.type](c)).join('\n'),
@@ -602,12 +608,13 @@ function buildLayout(def) {
 /* ================================================================== */
 const k3103 = buildLayout({
   id: 'k31-03', kind: 'motor',
-  boardTitle: 'K31-03 · 三相异步电动机单向连续运转（带点动）控制电路 · 左列主回路 / 右列控制回路 · 8px 栅格 / 正交布线',
+  boardTitle: 'K31-03 · 三相异步电动机单向连续运转（带点动）控制电路',
+  boardTitleHint: ' · 左列主回路 / 右列控制回路 · 8px 栅格 / 正交布线',
   sourceKinds: { 'PWR:L1': 'L1', 'PWR:L2': 'L2', 'PWR:L3': 'L3', 'PWR:PE': 'PE' },
   rails: [152, 408, 656, 936, 1080, 1304],
   zones: [
-    { x: 24, y: 40, w: 1000, h: 1400, tagX: 720, tag: '主回路 · QF1→FU1→KM1→FR→M' },
-    { x: 1536, y: 40, w: 440, h: 1400, tag: '控制回路 · FU2 → SB3 停止 → SB2 点动 / SB1 启动', fill: 'rgba(20,150,130,0.03)', tagFill: '#14857a' },
+    { x: 24, y: 40, w: 1000, h: 1400, tagX: 720, tag: '主回路 · QF1→FU1→KM1→FR→M', neutral: '主回路' },
+    { x: 1536, y: 40, w: 440, h: 1400, tag: '控制回路 · FU2 → SB3 停止 → SB2 点动 / SB1 启动', fill: 'rgba(20,150,130,0.03)', tagFill: '#14857a', neutral: '控制回路' },
   ],
   components: [
     power('PWR', 128, 56, 224, 160, ['L1', 'L2', 'L3', 'PE'], '电源排 · 三相四线 380V'),
@@ -662,8 +669,8 @@ const K3105_NOTES = (() => {
     + row(1358, '线色：KM1 出线黄/绿/红；KM2 换相线按所带电源相色（黄/绿/红）')
     + '</g>';
   const corridor = '<g class="zone-corridor train-only-hint">'
-    + '<line x1="1332" y1="48" x2="1332" y2="1552" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>'
-    + '<line x1="1524" y1="48" x2="1524" y2="1552" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>'
+    + '<line x1="1332" y1="44" x2="1332" y2="1500" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>'
+    + '<line x1="1524" y1="44" x2="1524" y2="1500" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>'
     + '<text x="1428" y="68" text-anchor="middle" font-size="13" font-weight="900" fill="#4d6275" letter-spacing="2">走线走廊</text>'
     + '<text x="1428" y="88" text-anchor="middle" font-size="10.8" font-weight="700" fill="#7a8c9c">控制线回左列：</text>'
     + '<text x="1428" y="103" text-anchor="middle" font-size="10.8" font-weight="700" fill="#7a8c9c">KM1 / KM2 线圈 · 自锁 · 互锁</text>'
@@ -675,13 +682,16 @@ const K3105_NOTES = (() => {
 
 const k3105 = buildLayout({
   id: 'k31-05', kind: 'motor',
-  height: 1600,
-  boardTitle: 'K31-05 · 三相异步电动机正反转运行电路 · 左列主回路（KM1/KM2 出线换相）/ 右列控制回路（接触器互锁）· 8px 栅格',
+  height: 1536,
+  // 「适配一屏」取景范围：裁掉顶部标题条带与底部多余留白（纯取景，不改任何器件与端子坐标）
+  fitCrop: { top: 32, bottom: 8 },
+  boardTitle: 'K31-05 · 三相异步电动机正反转运行电路',
+  boardTitleHint: ' · 左列主回路（KM1/KM2 出线换相）/ 右列控制回路（接触器互锁）· 8px 栅格',
   sourceKinds: { 'PWR:L1': 'L1', 'PWR:L2': 'L2', 'PWR:L3': 'L3', 'PWR:PE': 'PE' },
   rails: [152, 408, 684, 992, 1352],
   zones: [
-    { x: 24, y: 40, w: 1296, h: 1520, tagX: 720, tag: '主回路（左列）· PWR + QF1 → FU1 → KM1 / KM2（出线换相）→ FR → M', tagFill: '#2b6cb0' },
-    { x: 1536, y: 40, w: 440, h: 1520, tag: '控制回路 · FU2→SB3→SB1 正转 / SB2 反转（互锁）', fill: 'rgba(20,150,130,0.03)', tagFill: '#14857a' },
+    { x: 24, y: 36, w: 1296, h: 1472, tagX: 720, tag: '主回路（左列）· PWR + QF1 → FU1 → KM1 / KM2（出线换相）→ FR → M', tagFill: '#2b6cb0', neutral: '主回路' },
+    { x: 1536, y: 36, w: 440, h: 1472, tag: '控制回路 · FU2→SB3→SB1 正转 / SB2 反转（互锁）', fill: 'rgba(20,150,130,0.03)', tagFill: '#14857a', neutral: '控制回路' },
   ],
   notes: K3105_NOTES,
   components: [
@@ -704,12 +714,13 @@ const k3105 = buildLayout({
 /* ================================================================== */
 const k3101 = buildLayout({
   id: 'k31-01', kind: 'distribution',
-  boardTitle: 'K31-01 · 低压配电箱安装接线 · 总开关 QF1 → 电涌保护 SPD / 零排 N / 地排 PE / 分路 QF2–QF5 · 8px 栅格',
+  boardTitle: 'K31-01 · 低压配电箱安装接线',
+  boardTitleHint: ' · 总开关 QF1 → 电涌保护 SPD / 零排 N / 地排 PE / 分路 QF2–QF5 · 8px 栅格',
   sourceKinds: { 'PWR:L': 'L1', 'PWR:N': 'N', 'PWR:PE': 'PE' },
   rails: [224, 552, 1000, 1200],
   zones: [
-    { x: 24, y: 40, w: 1952, h: 800, tag: '进线总开关 + 电涌保护 + 分路开关（QF1 → SPD / QF2 厨卫插座 / QF3 房间插座 / QF4 照明1 / QF5 照明2）' },
-    { x: 24, y: 860, w: 1952, h: 580, tag: '零排 N（工作零线） / 地排 PE（保护接地）', fill: 'rgba(20,150,130,0.03)', tagFill: '#14857a' },
+    { x: 24, y: 40, w: 1952, h: 800, tag: '进线总开关 + 电涌保护 + 分路开关（QF1 → SPD / QF2 厨卫插座 / QF3 房间插座 / QF4 照明1 / QF5 照明2）', neutral: '进线开关、电涌保护与分路开关' },
+    { x: 24, y: 860, w: 1952, h: 580, tag: '零排 N（工作零线） / 地排 PE（保护接地）', fill: 'rgba(20,150,130,0.03)', tagFill: '#14857a', neutral: '零排 N / 地排 PE' },
   ],
   components: [
     power('PWR', 96, 184, 176, 160, ['L', 'N', 'PE'], '电源 · 单相三线 220V'),
@@ -730,12 +741,13 @@ const k3101 = buildLayout({
 const BAR 	= { x: 1104, y: 1024, w: 120, h: 56 };
 const k3102 = buildLayout({
   id: 'k31-02', kind: 'lighting',
-  boardTitle: 'K31-02 · 单相电能表带照明电路的接线 · KWH → QF1 → QF2 漏保 / 插座 XS 与 QF3 照明（S3 单控 + S1/S2 双控 + 镇流器/灯管）· 8px 栅格',
+  boardTitle: 'K31-02 · 单相电能表带照明电路的接线',
+  boardTitleHint: ' · KWH → QF1 → QF2 漏保 / 插座 XS 与 QF3 照明（S3 单控 + S1/S2 双控 + 镇流器/灯管）· 8px 栅格',
   sourceKinds: { 'PWR:L': 'L1', 'PWR:N': 'N', 'PWR:PE': 'PE' },
   rails: [248, 816, 1064],
   zones: [
-    { x: 24, y: 40, w: 1952, h: 560, tag: '电能计量 + 总开关 + 漏电保护插座支路（KWH → QF1 → QF2 → XS，PE 直接引自电源）' },
-    { x: 24, y: 640, w: 1952, h: 800, tag: '照明支路（QF3 → S3 单控日光灯 / S1–S2 双控灯泡）', fill: 'rgba(20,150,130,0.03)', tagFill: '#14857a' },
+    { x: 24, y: 40, w: 1952, h: 560, tag: '电能计量 + 总开关 + 漏电保护插座支路（KWH → QF1 → QF2 → XS，PE 直接引自电源）', neutral: '电能表、总开关与插座支路' },
+    { x: 24, y: 640, w: 1952, h: 800, tag: '照明支路（QF3 → S3 单控日光灯 / S1–S2 双控灯泡）', fill: 'rgba(20,150,130,0.03)', tagFill: '#14857a', neutral: '照明支路' },
   ],
   components: [
     power('PWR', 80, 200, 176, 144, ['L', 'N', 'PE'], '电源 · 单相三线 220V'),

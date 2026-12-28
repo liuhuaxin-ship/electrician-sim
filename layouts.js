@@ -10,6 +10,8 @@ import { EXTRA_LAYOUTS } from './extra-layouts.js';
 const k3104 = {
   id: 'k31-04', kind: 'motor',
   board: K3104_BOARD,
+  // 「适配一屏」取景范围：裁掉顶部标题条带与底部多余留白（学习/考场都生效，纯取景，不改任何器件与端子坐标）
+  fitCrop: { top: 32, bottom: 8 },
   components: K3104_COMPONENTS,
   componentById: K3104_COMPONENT_BY_ID,
   terminalList: K3104_TERMINAL_LIST,
