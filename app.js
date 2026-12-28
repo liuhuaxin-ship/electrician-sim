@@ -649,13 +649,24 @@ function refreshTooltipIfVisible() {
 /* ------------------------------------------------------------------ */
 /* 侧栏渲染                                                            */
 /* ------------------------------------------------------------------ */
+// 顶栏单行胶囊只显示短标题；完整题目与副标题放在 title 悬停提示和右侧任务说明面板中
+const TASK_SHORT_TITLES = {
+  'k31-01': '低压配电箱',
+  'k31-02': '电能表照明电路',
+  'k31-03': '单向连续运转',
+  'k31-04': '带互感器电动机',
+  'k31-05': '正反转运行',
+};
+
 function renderTaskTabs() {
-  taskTabs.innerHTML = TASKS.map(t =>
-    '<button type="button" class="task-tab" role="tab" data-task="' + t.id + '" aria-selected="' + (t.id === state.taskId ? 'true' : 'false') + '" tabindex="' + (t.id === state.taskId ? '0' : '-1') + '">'
-    + '<span class="task-num">' + esc(t.badge) + '</span>'
-    + '<span class="task-name">' + esc(t.title) + '<small>' + esc(t.subtitle) + '</small></span>'
-    + '</button>'
-  ).join('');
+  taskTabs.innerHTML = TASKS.map(t => {
+    const shortTitle = TASK_SHORT_TITLES[t.id] || t.title;
+    const tip = t.badge + ' ' + t.title + (t.subtitle ? ' — ' + t.subtitle : '');
+    return '<button type="button" class="task-tab" role="tab" data-task="' + t.id + '" aria-selected="' + (t.id === state.taskId ? 'true' : 'false') + '" tabindex="' + (t.id === state.taskId ? '0' : '-1') + '" title="' + esc(tip) + '">'
+      + '<span class="task-num">' + esc(t.badge) + '</span>'
+      + '<span class="task-name">' + esc(shortTitle) + '</span>'
+      + '</button>';
+  }).join('');
 }
 
 function updateTaskTabsState() {
@@ -689,9 +700,11 @@ function renderModeUI() {
     btn.setAttribute('aria-pressed', btn.dataset.mode === state.mode ? 'true' : 'false');
   });
   if (isExam()) {
-    modeHint.innerHTML = '<strong>考场模式</strong> · 悬停说明、带电高亮与实时诊断已关闭，仅保留器件机械反馈；检查结果默认折叠';
+    modeHint.innerHTML = '<strong>考场模式</strong> · 说明与诊断已关闭，仅保留机械反馈';
+    modeHint.title = '考场模式：悬停说明、带电高亮与实时诊断已关闭，仅保留器件机械反馈；检查结果默认折叠';
   } else {
-    modeHint.innerHTML = '<strong>学习模式</strong> · 悬停端子看说明、带电导线发光、诊断具体到端子与线色';
+    modeHint.innerHTML = '<strong>学习模式</strong> · 悬停看端子说明 · 带电发光 · 实时诊断';
+    modeHint.title = '学习模式：悬停端子看说明、带电导线发光、诊断具体到端子与线色';
   }
   btnAuto.disabled = isExam();
   btnRef.disabled = isExam();
@@ -1910,6 +1923,7 @@ function buildStaticSvg() {
   const task = currentTask();
   $('svg-defs').innerHTML = L.renderDefs() + (L.extraDefs || '');
   boardEl.setAttribute('viewBox', '0 0 ' + L.board.width + ' ' + L.board.height);
+  boardEl.setAttribute('preserveAspectRatio', 'xMidYMid meet');
   boardEl.setAttribute('aria-label', task.badge + ' ' + task.title + ' 接线图');
   layerBoard.innerHTML = L.renderBoardBase();
   layerComponents.innerHTML = L.renderComponents();

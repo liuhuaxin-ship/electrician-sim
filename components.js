@@ -305,55 +305,68 @@ export function renderBoardBase() {
       <line x1="${r.x + 4}" y1="${r.y + 12}" x2="${r.x + r.w - 4}" y2="${r.y + 12}" stroke="#6d7a88" stroke-width="1" opacity="0.7"/>
       <rect x="${r.x}" y="${r.y - 15}" width="${r.w}" height="30" rx="3" fill="none" stroke="#ffffff" stroke-width="0.6" opacity="0.5"/>
     </g>`).join('');
+  // 粗略估算文本宽度（全角按 1em，半角按 0.6em），用于自动拉长区带标签底板避免文字溢出
+  const estW = (s, fs) => {
+    let tw = 0;
+    for (const ch of String(s)) {
+      const o = ch.codePointAt(0);
+      const cjk = (o >= 0x2E80 && o <= 0x9FFF) || (o >= 0xF900 && o <= 0xFAFF) || (o >= 0xFF00 && o <= 0xFFEF) || (o >= 0x3000 && o <= 0x303F) || (o >= 0x2010 && o <= 0x2BFF);
+      tw += cjk ? fs : fs * 0.6;
+    }
+    return tw;
+  };
   // —— 图纸对应分区：左列主回路 / 中间走线走廊 / 右列控制回路 ——
-  const zone = (x, y, w, h, fill, tagX, tagW, tag, tagFill) => `
+  const zone = (x, y, w, h, fill, tagX, tag, tagFill) => {
+    const tagW = Math.ceil(estW(tag, 14)) + 36;
+    return `
     <g class="zone-frame">
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${fill}" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="10 8"/>
-      <rect x="${tagX}" y="${y + 8}" width="${tagW}" height="24" rx="12" fill="${tagFill}" stroke="#ffffff" stroke-width="1" opacity="0.94"/>
-      <text x="${tagX + 14}" y="${y + 24.5}" font-size="11.2" font-weight="800" fill="#ffffff" letter-spacing="0.3">${tag}</text>
+      <rect class="zone-tag" x="${tagX}" y="${y + 8}" width="${tagW}" height="30" rx="15" fill="${tagFill}" stroke="#ffffff" stroke-width="1" opacity="0.94"/>
+      <text x="${tagX + 18}" y="${y + 29.5}" font-size="14" font-weight="800" fill="#ffffff" letter-spacing="0.2">${tag}</text>
     </g>`;
+  };
   // 左侧主回路 6 步速记（对应纸质图纸自上而下；每块带浅色底板，避免压在导轨上看不清）
-  const notePill = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="#ffffff" fill-opacity="0.9" stroke="#c3d1de" stroke-width="0.9"/>`;
+  const notePill = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="#ffffff" fill-opacity="0.92" stroke="#c3d1de" stroke-width="0.9"/>`;
   const mainSteps = [
-    [152, '① 电源 + 断路器', 'PWR 三相五线 → QF1 3P'],
-    [408, '② 主回路熔断器', 'FU1 三相（L1 / L2 / L3）'],
-    [684, '③ 交流接触器', 'KM1 主触点 + 线圈 + 辅助'],
-    [960, '④ 电流互感器 + 电流表', 'TA 串主回路；S1/S2 → 电流表'],
-    [1216, '⑤ 热继电器', 'FR 主回路 + 95-96 常闭'],
-    [1560, '⑥ 电动机', 'M 三相绕组 U/V/W + PE'],
-  ].map(([cy, title, sub]) => `
+    [152, '①', '电源 + 断路器', 'PWR 三相五线 → QF1 3P'],
+    [408, '②', '主回路熔断器', 'FU1 三相（L1 / L2 / L3）'],
+    [684, '③', '交流接触器', 'KM1 主触点 + 线圈 + 辅助'],
+    [960, '④', '电流互感器 / 电流表', 'TA 串主回路；S1/S2 → 电流表'],
+    [1216, '⑤', '热继电器', 'FR 主回路 + 95-96 常闭'],
+    [1560, '⑥', '电动机', 'M 三相绕组 U/V/W + PE'],
+  ].map(([cy, no, title, sub]) => `
     <g class="zone-note">
-      ${notePill(38, cy - 21, 208, 40)}
-      <circle cx="60" cy="${cy - 1}" r="10.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
-      <text x="60" y="${cy + 3}" text-anchor="middle" font-size="10.8" font-weight="800" fill="#2b6cb0">${title.slice(0, 1)}</text>
-      <text x="80" y="${cy - 2}" font-size="10.2" font-weight="800" fill="#3a536b">${title.slice(2)}</text>
-      <text x="80" y="${cy + 12}" font-size="8.2" font-weight="600" fill="#6f8296">${sub}</text>
+      ${notePill(34, cy - 25, 214, 48)}
+      <circle cx="58" cy="${cy - 1}" r="12.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
+      <text x="58" y="${cy + 3.6}" text-anchor="middle" font-size="12.5" font-weight="900" fill="#2b6cb0">${no}</text>
+      <text x="80" y="${cy - 3}" font-size="14" font-weight="900" fill="#2a4258">${title}</text>
+      <text x="80" y="${cy + 15}" font-size="10.5" font-weight="700" fill="#5d7186">${sub}</text>
     </g>`).join('');
   // 右侧控制回路 3 步 + 回线说明
   const ctrlSteps = [
-    [408, '① 控制熔断器', 'FU2 两相取电 L1 / L2'],
-    [684, '② 停止按钮', 'SB2 红色 · 常闭 NC（1-2）'],
-    [964, '③ 启动按钮', 'SB1 绿色 · 常开 NO（3-4）'],
-  ].map(([cy, title, sub]) => `
+    [408, '①', '控制熔断器', 'FU2 两相取电 L1 / L2'],
+    [684, '②', '停止按钮', 'SB2 红色 · 常闭 NC（1-2）'],
+    [964, '③', '启动按钮', 'SB1 绿色 · 常开 NO（3-4）'],
+  ].map(([cy, no, title, sub]) => `
     <g class="zone-note">
-      ${notePill(1694, cy - 21, 276, 40)}
-      <circle cx="1716" cy="${cy - 1}" r="10.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
-      <text x="1716" y="${cy + 3}" text-anchor="middle" font-size="10.8" font-weight="800" fill="#1c7a6e">${title.slice(0, 1)}</text>
-      <text x="1736" y="${cy - 2}" font-size="10.2" font-weight="800" fill="#35555b">${title.slice(2)}</text>
-      <text x="1736" y="${cy + 12}" font-size="8.2" font-weight="600" fill="#6f8296">${sub}</text>
+      ${notePill(1694, cy - 25, 276, 48)}
+      <circle cx="1716" cy="${cy - 1}" r="12.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
+      <text x="1716" y="${cy + 3.6}" text-anchor="middle" font-size="12.5" font-weight="900" fill="#1c7a6e">${no}</text>
+      <text x="1736" y="${cy - 3}" font-size="14" font-weight="900" fill="#35555b">${title}</text>
+      <text x="1736" y="${cy + 15}" font-size="10.5" font-weight="700" fill="#5d7186">${sub}</text>
     </g>`).join('');
   const returnNote = `
     <g class="zone-note">
-      ${notePill(1694, 1128, 276, 112)}
-      <circle cx="1716" cy="1148" r="10.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
-      <text x="1716" y="1152" text-anchor="middle" font-size="10.8" font-weight="800" fill="#1c7a6e">④</text>
-      <text x="1736" y="1145" font-size="10.2" font-weight="800" fill="#35555b">回线到主回路</text>
-      <text x="1736" y="1159" font-size="8.2" font-weight="600" fill="#6f8296">经走线走廊折回左列</text>
+      ${notePill(1694, 1128, 276, 116)}
+      <circle cx="1716" cy="1145" r="12.5" fill="#ffffff" stroke="#8fa7bf" stroke-width="1.2"/>
+      <text x="1716" y="1148.6" text-anchor="middle" font-size="12.5" font-weight="900" fill="#1c7a6e">④</text>
+      <text x="1736" y="1142" font-size="14" font-weight="900" fill="#35555b">回线到主回路</text>
+      <text x="1736" y="1158" font-size="10.5" font-weight="700" fill="#5d7186">经走线走廊折回左列</text>
       <line x1="1736" y1="1166" x2="1958" y2="1166" stroke="#d3dee8" stroke-width="0.8"/>
-      <text x="1736" y="1180" font-size="8.6" font-weight="700" fill="#4f6477">KM1:A2 → FU2:4</text>
-      <text x="1736" y="1195" font-size="8.6" font-weight="700" fill="#4f6477">SB1:4 / 14NO → KM1:A1</text>
-      <text x="1736" y="1210" font-size="8.6" font-weight="700" fill="#4f6477">SB1:3 → KM1:13（自锁上端）</text>
-      <text x="1736" y="1225" font-size="8.6" font-weight="700" fill="#4f6477">FU2:2 → FR:95；FR:96 → SB2:1</text>
+      <text x="1736" y="1181" font-size="10.5" font-weight="700" fill="#4f6477">KM1:A2 → FU2:4</text>
+      <text x="1736" y="1196" font-size="10.5" font-weight="700" fill="#4f6477">SB1:4 / 14NO → KM1:A1</text>
+      <text x="1736" y="1211" font-size="10.5" font-weight="700" fill="#4f6477">SB1:3 → KM1:13（自锁上端）</text>
+      <text x="1736" y="1226" font-size="10.5" font-weight="700" fill="#4f6477">FU2:2 → FR:95；FR:96 → SB2:1</text>
     </g>`;
   return `
     <rect x="0" y="0" width="${BOARD.width}" height="${BOARD.height}" fill="#eef1f4"/>
@@ -361,16 +374,16 @@ export function renderBoardBase() {
     <rect x="0" y="0" width="${BOARD.width}" height="${BOARD.height}" fill="url(#grid80)"/>
     <rect x="8" y="8" width="${BOARD.width - 16}" height="${BOARD.height - 16}" rx="8" fill="none" stroke="#c7d0d9" stroke-width="1.2"/>
     <rect x="0" y="0" width="${BOARD.width}" height="28" fill="#e7ebef" opacity="0.65"/>
-    <text x="24" y="19" font-size="10.5" fill="#727f8c" font-weight="600" letter-spacing="1.2">K31-04 · 带熔断器（断路器）、仪表、电流互感器的三相异步电动机电路 · 左列主回路 / 右列控制回路 · 8px 栅格 / 正交布线</text>
+    <text x="24" y="20" font-size="13" fill="#5c6b7a" font-weight="700" letter-spacing="0.6">K31-04 · 带熔断器（断路器）、仪表、电流互感器的三相异步电动机电路 · 左列主回路 / 右列控制回路 · 8px 栅格 / 正交布线</text>
     ${rails}
-    ${zone(24, 40, 1296, 1704, 'rgba(43, 123, 240, 0.028)', 724, 566, '主回路（左列）· 电源 PWR + QF1 → FU1 → KM1 → TA1–3 / A1–3 → FR → M', '#2b6cb0')}
-    ${zone(1536, 40, 440, 1704, 'rgba(20, 150, 130, 0.03)', 1598, 316, '控制回路（右列）· FU2 → SB2 停止 → SB1 启动', '#14857a')}
+    ${zone(24, 40, 1296, 1704, 'rgba(43, 123, 240, 0.028)', 720, '主回路（左列）· PWR + QF1 → FU1 → KM1 → TA1–3 / A1–3 → FR → M', '#2b6cb0')}
+    ${zone(1536, 40, 440, 1704, 'rgba(20, 150, 130, 0.03)', 1552, '控制回路（右列）· FU2 → SB2 停止 → SB1 启动', '#14857a')}
     <g class="zone-corridor">
       <line x1="1332" y1="48" x2="1332" y2="1736" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>
       <line x1="1524" y1="48" x2="1524" y2="1736" stroke="#9fb3c8" stroke-width="1.2" stroke-dasharray="4 10" opacity="0.85"/>
-      <text x="1428" y="66" text-anchor="middle" font-size="11.5" font-weight="800" fill="#5c7083" letter-spacing="2">走线走廊</text>
-      <text x="1428" y="84" text-anchor="middle" font-size="8.6" font-weight="600" fill="#8798a8">控制线回左列：</text>
-      <text x="1428" y="97" text-anchor="middle" font-size="8.6" font-weight="600" fill="#8798a8">KM1 线圈 / 自锁 · FR 95-96</text>
+      <text x="1428" y="68" text-anchor="middle" font-size="13" font-weight="900" fill="#4d6275" letter-spacing="2">走线走廊</text>
+      <text x="1428" y="88" text-anchor="middle" font-size="10.8" font-weight="700" fill="#7a8c9c">控制线回左列：</text>
+      <text x="1428" y="103" text-anchor="middle" font-size="10.8" font-weight="700" fill="#7a8c9c">KM1 线圈 / 自锁 · FR 95-96</text>
       <path d="M 1470 118 H 1388 M 1396 111 L 1388 118 L 1396 125" fill="none" stroke="#9fb3c8" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
     ${mainSteps}
@@ -379,7 +392,6 @@ export function renderBoardBase() {
   `;
 }
 
-/* ------------------------------------------------------------------ */
 /* 通用小部件                                                          */
 /* ------------------------------------------------------------------ */
 function portEl(p, inset = 0) {
@@ -419,178 +431,155 @@ function topScrew(x, y) { return screwDecor(x, y, 4.4, 15); }
 /* ------------------------------------------------------------------ */
 function renderPower(c) {
   const { x, y, w, h } = c.rect;
-  const bars = c.ports.map(p => {
+  const rows = c.ports.map(p => {
     const key = p.port;
-    const lefts = { L1: 14, L2: 14, L3: 14, N: 22, PE: 16 };
+    const g = key === 'PE' ? 'url(#busPE)' : key === 'N' ? 'url(#busN)' : 'url(#bus' + key + ')';
     return `<g>
-      <rect x="${x + lefts[key]}" y="${p.y - 8}" width="46" height="16" rx="4" fill="#2d3742" stroke="#1e262e" stroke-width="0.8"/>
-      ${label(x + lefts[key] + 23, p.y + 3.8, key, { size: 10, fill: '#ffffff', weight: 700, spacing: 0.6 })}
-      <rect x="${x + 62}" y="${p.y - 7}" width="152" height="14" rx="3" fill="url(#bus${key})" stroke="#1b232b" stroke-width="0.9"/>
-      <rect x="${x + 64}" y="${p.y - 5.6}" width="146" height="2.6" rx="1.3" fill="#ffffff" opacity="0.38"/>
-      <rect x="${x + 206}" y="${p.y - 9}" width="16" height="18" rx="2.5" fill="url(#brass)" stroke="#6e521e" stroke-width="0.8"/>
+      <rect x="${x + 10}" y="${p.y - 10}" width="50" height="20" rx="5" fill="#2d3742" stroke="#1e262e" stroke-width="0.8"/>
+      ${label(x + 35, p.y + 6.8, key, { size: 19.5, fill: '#ffffff', weight: 900 })}
+      <rect x="${x + 66}" y="${p.y - 8}" width="${w - 78}" height="16" rx="3.5" fill="${g}" stroke="#1b232b" stroke-width="0.9"/>
+      <rect x="${x + 69}" y="${p.y - 5.6}" width="${w - 84}" height="3" rx="1.5" fill="#ffffff" opacity="0.38"/>
     </g>`;
   }).join('');
-  return `<g class="component" data-comp="PWR" filter="url(#dropShadow)">
+  return `<g class="component power" data-comp="${c.id}" filter="url(#dropShadow)">
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="11" fill="url(#housingDark)" stroke="#1a222a" stroke-width="1.4"/>
     <rect x="${x + 5}" y="${y + 5}" width="${w - 10}" height="${h - 10}" rx="8" fill="#f8fafb" stroke="#aab5c0" stroke-width="1"/>
-    <rect x="${x + 10}" y="${y + 7}" width="${w - 20}" height="18" rx="4" fill="#33404c"/>
-    ${label(x + w / 2, y + 20, '电源排 · 3~ 380V 50Hz', { size: 9, fill: '#f2f6fa', weight: 700, spacing: 0.4 })}
-    <rect x="${x + 8}" y="${y + 26}" width="${w - 20}" height="114" rx="6" fill="#eef3f7" stroke="#bcc8d3" stroke-width="0.8" opacity="0.75"/>
-    ${bars}
-    <rect x="${x + 10}" y="${y + 145}" width="${w - 24}" height="8" rx="3" fill="#cfd7df" opacity="0.8"/>
-    ${portsFor('PWR')}
+    <rect x="${x + 10}" y="${y + 3}" width="${w - 20}" height="17" rx="4" fill="#33404c"/>
+    ${label(x + w / 2, y + 16.4, '电源排 · 三相五线 380V', { size: 12.5, fill: '#f2f6fa', weight: 800 })}
+    <rect x="${x + 8}" y="${y + 23}" width="${w - 16}" height="${h - 31}" rx="6" fill="#eef3f7" stroke="#bcc8d3" stroke-width="0.8" opacity="0.75"/>
+    ${rows}
+    ${portsFor(c.id)}
   </g>`;
 }
 
 function renderBreaker(c) {
   const { x, y, w, h } = c.rect;
-  const is3 = c.poles === 3;
-  const centers = c.ports.filter(p => p.side === 'top').map(p => p.x);
-  const modW = is3 ? 52 : 60, gap = 4;
-  const totalW = centers.length * modW + (centers.length - 1) * gap;
-  const startX = x + (w - totalW) / 2;
+  const poles = c.poles || 3;
+  const top = c.ports.filter(p => p.side === 'top');
+  const bot = c.ports.filter(p => p.side === 'bottom');
   const cx = x + w / 2;
-  const handleY = y + (is3 ? 80 : 64);
-  const handleW = totalW - (is3 ? 22 : 14);
-  const topLabels = is3 ? ['L1', 'L2', 'L3'] : ['L', 'N'];
-  const botLabels = is3 ? ['T1', 'T2', 'T3'] : ['T1', 'T2'];
-  const modules = centers.map((pcx, i) => {
+  const modW = poles === 3 ? 52 : poles === 2 ? 64 : 56, gap = 4;
+  const totalW = top.length * modW + (top.length - 1) * gap;
+  const startX = x + (w - totalW) / 2;
+  const is3 = poles === 3;
+  const handleY = y + (is3 ? 75 : poles === 2 ? 69 : 65);
+  const handleW = totalW - 14;
+  const modules = top.map((p, i) => {
     const mx = startX + i * (modW + gap);
     return `<g>
       <rect x="${mx}" y="${y + 5}" width="${modW}" height="${h - 10}" rx="4" fill="url(#moduleFace)" stroke="#8894a0" stroke-width="1"/>
-      <rect x="${mx + 1.5}" y="${y + 6.5}" width="${modW - 3}" height="4" rx="2" fill="#ffffff" opacity="0.85"/>
-      <rect x="${mx + 7}" y="${y + 7}" width="${modW - 14}" height="15" rx="2.5" fill="#2f3943"/>
-      <rect x="${mx + 7}" y="${y + h - 22}" width="${modW - 14}" height="15" rx="2.5" fill="#2f3943"/>
-      ${topScrew(pcx, y + 14.5)}
-      ${topScrew(pcx, y + h - 14.5)}
-      ${label(pcx, y + 35, topLabels[i], { size: 8.5, fill: '#4b5865', weight: 700 })}
-      ${label(pcx, y + h - 27, botLabels[i], { size: 8.5, fill: '#4b5865', weight: 700 })}
-      <rect x="${mx + modW / 2 - 4}" y="${y + h * 0.5 - 2}" width="8" height="30" rx="3" fill="#c4ccd4" opacity="0.6"/>
+      ${label(p.x, y + 31, p.port, { size: 21, fill: '#22303d', weight: 900 })}
+      ${label(bot[i].x, y + h - 12, bot[i].port, { size: 21, fill: '#22303d', weight: 900 })}
     </g>`;
   }).join('');
-  const windowY = y + (is3 ? 41 : 34);
-  // 铭牌位置：放在第 3 极模块下方与外壳之间（不与拨柄重叠）
-  return `<g class="component breaker" data-comp="${c.id}" data-qf-state="on" filter="url(#dropShadow)">
+  const winW = poles === 3 ? 72 : 60, winH = is3 ? 22 : poles === 2 ? 20 : 18;
+  const winY = y + (is3 ? 38 : poles === 2 ? 35 : 33);
+  // 代号铭牌（深色底板 + 白字）：位于拨柄与下端子标签之间，避开白色模块面
+  let plate;
+  if (poles === 1) {
+    plate = `<rect x="${cx - 26}" y="${y + 77}" width="52" height="21" rx="4" fill="#232d37" stroke="#0f151b" stroke-width="0.8"/>
+      ${label(cx, y + 92.5, c.id, { size: 16, fill: '#ffffff', weight: 900 })}`;
+  } else {
+    const pTop = is3 ? y + 88 : y + 81, pH = is3 ? 40 : 34;
+    plate = `<rect x="${cx - 40}" y="${pTop}" width="80" height="${pH}" rx="5" fill="#232d37" stroke="#0f151b" stroke-width="0.8"/>
+      ${label(cx, pTop + (is3 ? 18.5 : 16), c.id, { size: is3 ? 22 : 20, fill: '#ffffff', weight: 900, spacing: 0.4 })}
+      ${label(cx, pTop + pH - (is3 ? 6.5 : 5.5), poles + 'P · 断路器', { size: is3 ? 10.5 : 9.6, fill: '#cfd9e3', weight: 800 })}`;
+  }
+  return `<g class="component breaker" data-comp="${c.id}" data-qf-state="off" filter="url(#dropShadow)">
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="7" fill="url(#breakerBody)" stroke="#1d252d" stroke-width="1.5"/>
     <rect x="${x + 3}" y="${y + 3}" width="${w - 6}" height="${h - 6}" rx="5" fill="none" stroke="#7f8b97" stroke-width="0.7" opacity="0.55"/>
     ${modules}
-    <!-- 状态指示窗 -->
-    <rect x="${cx - 31}" y="${windowY}" width="62" height="14" rx="4" fill="#1e262e" stroke="#0f151b" stroke-width="0.9"/>
-    <rect class="status-on" x="${cx - 28}" y="${windowY + 3}" width="26" height="8" rx="2.5" fill="#28c76f"/>
-    <rect class="status-off" x="${cx + 2}" y="${windowY + 3}" width="26" height="8" rx="2.5" fill="#ef4b42"/>
-    ${label(cx - 15, windowY + 10, 'ON', { size: 6.8, fill: '#062e17', weight: 800 })}
-    ${label(cx + 15, windowY + 10, 'OFF', { size: 6.8, fill: '#3b0907', weight: 800 })}
-    <!-- 联体拨柄 -->
+    <rect x="${cx - winW / 2}" y="${winY}" width="${winW}" height="${winH}" rx="4" fill="#1e262e" stroke="#0f151b" stroke-width="0.9"/>
+    <rect class="status-on" x="${cx - winW / 2 + 3}" y="${winY + 3.5}" width="${winW / 2 - 5}" height="${winH - 7}" rx="2.5" fill="#28c76f"/>
+    <rect class="status-off" x="${cx + 2}" y="${winY + 3.5}" width="${winW / 2 - 5}" height="${winH - 7}" rx="2.5" fill="#ef4b42"/>
+    ${label(cx - winW / 4 + 0.5, winY + winH / 2 + 4, 'ON', { size: 10.5, fill: '#062e17', weight: 900 })}
+    ${label(cx + winW / 4 - 0.5, winY + winH / 2 + 4, 'OFF', { size: 10.5, fill: '#3b0907', weight: 900 })}
     <g class="breaker-handle" data-handle="${c.id}">
-      <rect x="${cx - handleW / 2}" y="${handleY - 9}" width="${handleW}" height="18" rx="5" fill="#0f1419" opacity="0.35" transform="translate(0,2.5)"/>
       <rect x="${cx - handleW / 2}" y="${handleY - 9}" width="${handleW}" height="18" rx="5" fill="url(#handleGrad)" stroke="#0d1217" stroke-width="1"/>
-      <rect x="${cx - handleW / 2 + 4}" y="${handleY - 6.8}" width="${handleW - 8}" height="2.6" rx="1.3" fill="#9ba7b4" opacity="0.55"/>
+      <rect x="${cx - handleW / 2 + 4}" y="${handleY - 6.5}" width="${handleW - 8}" height="2.6" rx="1.3" fill="#9ba7b4" opacity="0.55"/>
       ${[0, 1, 2, 3, 4, 5, 6, 7].map(i => `<line x1="${cx - handleW / 2 + 12 + i * ((handleW - 24) / 7)}" y1="${handleY - 3.5}" x2="${cx - handleW / 2 + 12 + i * ((handleW - 24) / 7)}" y2="${handleY + 3.5}" stroke="#b9c4ce" stroke-width="1.4" opacity="0.65"/>`).join('')}
-      <circle cx="${cx}" cy="${handleY}" r="4.2" fill="#e9eef2" stroke="#0e141a" stroke-width="0.8"/>
+      <circle cx="${cx}" cy="${handleY}" r="4" fill="#e9eef2" stroke="#0e141a" stroke-width="0.8"/>
     </g>
-    ${label(cx, y + h - 28, 'QF1 · 3P C16 · 断路器', { size: 7.8, fill: '#d6dee6', weight: 700, spacing: 0.4 })}
-    <circle class="trip-ring" cx="${cx}" cy="${y + h / 2}" r="${Math.min(w, h) * 0.47}" fill="none" stroke="#ef3e36" stroke-width="4" opacity="0"/>
+    ${plate}
+    <circle class="trip-ring" cx="${cx}" cy="${y + h / 2}" r="${Math.min(w, h) * 0.46}" fill="none" stroke="#ef3e36" stroke-width="4" opacity="0"/>
     ${portsFor(c.id)}
   </g>`;
 }
 
 function renderFuse(c) {
   const { x, y, w, h } = c.rect;
-  const cx = x + w / 2;
   const top = c.ports.filter(p => p.side === 'top');
   const bot = c.ports.filter(p => p.side === 'bottom');
-  const poles = top.map((p, i) => {
-    const px = p.x;
-    const wy = y + 48;
-    return `<g class="fuse-pole" data-pole="${i + 1}">
-      <!-- 瓷管 -->
-      <rect x="${px - 17}" y="${y + 23}" width="34" height="${h - 46}" rx="7" fill="url(#ceramic)" stroke="#a89b82" stroke-width="1.1"/>
-      <rect x="${px - 13}" y="${y + 27}" width="6" height="${h - 54}" rx="3" fill="#ffffff" opacity="0.5"/>
-      <!-- 两端金属帽 -->
-      <rect x="${px - 18}" y="${y + 10}" width="36" height="15" rx="3.5" fill="url(#railMetal)" stroke="#77838f" stroke-width="1"/>
-      <rect x="${px - 18}" y="${y + h - 25}" width="36" height="15" rx="3.5" fill="url(#railMetal)" stroke="#77838f" stroke-width="1"/>
-      <circle cx="${px}" cy="${y + 17.5}" r="2.8" fill="url(#screwMetal)" stroke="#5f6a75" stroke-width="0.6"/>
-      <circle cx="${px}" cy="${y + h - 17.5}" r="2.8" fill="url(#screwMetal)" stroke="#5f6a75" stroke-width="0.6"/>
-      <!-- 熔断指示窗 -->
-      <rect x="${px - 10}" y="${wy}" width="20" height="44" rx="5" fill="#232c35" stroke="#0f151b" stroke-width="0.9"/>
-      <rect class="fuse-ind" x="${px - 6.5}" y="${wy + 4}" width="13" height="36" rx="3.5" fill="#3a4652"/>
-      <line x1="${px}" y1="${wy + 8}" x2="${px}" y2="${wy + 36}" stroke="#ffcf7a" stroke-width="1.6" stroke-linecap="round" opacity="0.9"/>
-      <circle cx="${px}" cy="${wy + 22}" r="2.6" fill="#ffb24d" opacity="0.95"/>
-      <!-- 编号 -->
-      ${label(px, y + 40, top[i].port, { size: 8.4, fill: '#3d4956', weight: 800 })}
-      ${label(px, y + h - 30, bot[i].port, { size: 8.4, fill: '#3d4956', weight: 800 })}
-    </g>`;
-  }).join('');
+  const xs = top.map(p => p.x).sort((a, b) => a - b);
+  const poles = top.map((p, i) => `<g class="fuse-pole">
+    <rect x="${p.x - 14}" y="${y + 39}" width="28" height="${h - 78}" rx="7" fill="url(#ceramic)" stroke="#a89b82" stroke-width="1.1"/>
+    <rect x="${p.x - 10}" y="${y + 44}" width="5" height="${h - 88}" rx="2.5" fill="#ffffff" opacity="0.45"/>
+    <rect x="${p.x - 17}" y="${y + 33}" width="34" height="14" rx="3.5" fill="url(#railMetal)" stroke="#77838f" stroke-width="1"/>
+    <rect x="${p.x - 17}" y="${y + h - 47}" width="34" height="14" rx="3.5" fill="url(#railMetal)" stroke="#77838f" stroke-width="1"/>
+    <rect class="fuse-ind" x="${p.x - 8}" y="${y + 55}" width="16" height="${h - 110}" rx="4.5" fill="#232c35" stroke="#0f151b" stroke-width="0.9"/>
+    <line x1="${p.x}" y1="${y + 59}" x2="${p.x}" y2="${y + h - 59}" stroke="#ffcf7a" stroke-width="1.8" stroke-linecap="round" opacity="0.9"/>
+    <circle cx="${p.x}" cy="${y + h / 2}" r="2.8" fill="#ffb24d"/>
+    ${label(p.x, y + 31, p.port, { size: 21, fill: '#22303d', weight: 900 })}
+    ${label(bot[i].x, y + h - 12, bot[i].port, { size: 21, fill: '#22303d', weight: 900 })}
+  </g>`).join('');
+  // 代号竖牌：优先放第一极左侧空隙；双极熔断器放两极之间
+  let codeX = null;
+  if (xs.length && xs[0] - 17 - x >= 21) codeX = x + 12;
+  else {
+    let best = null;
+    for (let i = 0; i < xs.length - 1; i++) {
+      const gap = xs[i + 1] - xs[i] - 34;
+      if (gap >= 16 && (!best || gap > best.gap)) best = { gap, cx: (xs[i] + xs[i + 1]) / 2 };
+    }
+    if (best) codeX = best.cx;
+  }
+  const codePlate = codeX == null ? '' : `<rect x="${codeX - 10}" y="${y + h / 2 - 28}" width="20" height="56" rx="5" fill="#2f3a45" stroke="#18212a" stroke-width="0.8"/>`
+    + `<text x="${codeX}" y="${y + h / 2 + 5.4}" transform="rotate(-90 ${codeX} ${y + h / 2})" text-anchor="middle" font-size="15" font-weight="900" fill="#ffffff" letter-spacing="0.8">${c.id}</text>`;
   return `<g class="component fuse" data-comp="${c.id}" filter="url(#dropShadow)">
     <rect x="${x}" y="${y + 4}" width="${w}" height="${h - 8}" rx="9" fill="#39434e" stroke="#1a222a" stroke-width="1.5"/>
     <rect x="${x + 4}" y="${y + 8}" width="${w - 8}" height="${h - 16}" rx="6" fill="url(#moduleFace)" stroke="#98a4af" stroke-width="0.9"/>
     ${poles}
-    <text x="${x + 11}" y="${y + h / 2}" font-size="7.4" font-weight="800" fill="#5d6a77" letter-spacing="0.6" text-anchor="middle" transform="rotate(-90 ${x + 11} ${y + h / 2})">${c.id} · 熔断器</text>
+    ${codePlate}
     ${portsFor(c.id)}
   </g>`;
 }
 
 function renderContactor(c) {
   const { x, y, w, h } = c.rect;
-  const cx = x + w / 2;
-  const id = c.id;
+  const cx = x + w / 2, id = c.id;
   const top = c.ports.filter(p => p.side === 'top');
   const bot = c.ports.filter(p => p.side === 'bottom');
-  const topLabels = ['L1', 'L2', 'L3', '13', '21', 'A1'];
-  const botLabels = ['T1', 'T2', 'T3', '14', '22', 'A2'];
-  const topKind = ['main', 'main', 'main', 'NO', 'NC', 'COIL'];
-  const botKind = ['main', 'main', 'main', 'NO', 'NC', 'COIL'];
-  const kindFill = { main: '#34404c', NO: '#1f6b46', NC: '#8a5a12', COIL: '#1d4f8a' };
-  const makePill = (p, txt, kind, side) => {
-    const yy = side === 'top' ? p.y + 16 : p.y - 16;
-    return `<g>
-      <rect x="${p.x - 14}" y="${yy - 7.5}" width="28" height="11.5" rx="2.6" fill="${kindFill[kind]}" stroke="#0f161d" stroke-width="0.6"/>
-      ${label(p.x, yy + 0.8, txt, { size: 7.6, fill: '#ffffff', weight: 800 })}
-    </g>`;
+  const pill = (p, side) => {
+    const py = side === 'top' ? y + 4 : y + h - 32;
+    return `<rect x="${p.x - 16}" y="${py}" width="32" height="28" rx="5" fill="#26313c" stroke="#0f161d" stroke-width="0.7"/>
+      ${label(p.x, py + 20.2, p.port, { size: 21, fill: '#ffffff', weight: 900 })}`;
   };
-  const coilPills = `
-    <rect x="${x + 16}" y="${y + 130}" width="58" height="44" rx="5" fill="#28333e" stroke="#11181f" stroke-width="1"/>
-    ${label(x + 45, y + 144, 'COIL', { size: 7, fill: '#aebbc7', weight: 700, spacing: 0.8 })}
-    ${label(x + 45, y + 158, 'A1 ⏚ A2', { size: 7.4, fill: '#f4f7fa', weight: 700 })}
-    <path d="M ${x + 34} ${y + 167} q 4 -6 8 0 q 4 6 8 0" fill="none" stroke="#e1a545" stroke-width="1.3"/>
-  `;
-  const mainWindows = [0, 1, 2].map(i => {
-    const wx = x + w - 42 - (2 - i) * 26, wy = y + 132;
+  const wins = [0, 1, 2].map(i => {
+    const wx = x + w - 32 - (2 - i) * 24, wy = y + 136;
     return `<g>
-      <rect x="${wx - 9}" y="${wy}" width="18" height="30" rx="3.5" fill="#222b34" stroke="#0f151b" stroke-width="0.9"/>
-      <rect class="contact-glow" x="${wx - 6}" y="${wy + 5}" width="12" height="20" rx="2.5" fill="#ff9b45" opacity="0.12"/>
-      <rect class="contact-bridge" x="${wx - 4.5}" y="${wy + 9}" width="9" height="12" rx="1.8" fill="#c7d0d8"/>
-      <circle cx="${wx}" cy="${wy + 15}" r="1.7" fill="#6a7682"/>
+      <rect x="${wx - 9}" y="${wy}" width="18" height="28" rx="3.5" fill="#222b34" stroke="#0f151b" stroke-width="0.9"/>
+      <rect class="contact-glow" x="${wx - 6}" y="${wy + 5}" width="12" height="18" rx="2.5" fill="#ff9b45" opacity="0.12"/>
+      <rect class="contact-bridge" x="${wx - 4.5}" y="${wy + 9}" width="9" height="11" rx="1.8" fill="#c7d0d8"/>
     </g>`;
   }).join('');
   return `<g class="component contactor" data-comp="${id}" data-km="${id}" data-energized="false" filter="url(#dropShadow)">
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="url(#contactorOuter)" stroke="#77838f" stroke-width="1.5"/>
     <rect x="${x + 4}" y="${y + 4}" width="${w - 8}" height="${h - 8}" rx="9" fill="url(#contactorFace)" stroke="#b1bbc5" stroke-width="0.9"/>
-    <rect x="${x + 15}" y="${y + 31}" width="${w - 30}" height="31" rx="5" fill="#34414d" stroke="#18212a" stroke-width="1"/>
-    ${label(cx, y + 45, `${id} · 交流接触器`, { size: 11.5, fill: '#ffffff', weight: 800, spacing: 0.7 })}
-    ${label(cx, y + 57, 'CJX2-1210 · 线圈 380V~ · 3NO+1NO', { size: 6.8, fill: '#b9c5d0', weight: 600 })}
-    ${top.map((p, i) => makePill(p, topLabels[i], topKind[i], 'top')).join('')}
-    ${bot.map((p, i) => makePill(p, botLabels[i], botKind[i], 'bottom')).join('')}
-    <!-- 吸合指示窗与舌头 -->
-    <rect x="${cx - 44}" y="${y + 68}" width="88" height="48" rx="6" fill="#1c252e" stroke="#0b1015" stroke-width="1.2"/>
-    <rect x="${cx - 40}" y="${y + 72}" width="80" height="40" rx="4" fill="#10171d"/>
-    <g clip-path="url(#tongueClip${id})">
-      <g class="km-tongue" data-tongue="${id}">
-        <rect x="${cx - 15}" y="${y + 70}" width="30" height="43" rx="5" fill="url(#tongueGrad)" stroke="#8d6e35" stroke-width="1"/>
-        <rect class="tongue-face" x="${cx - 11}" y="${y + 75}" width="22" height="20" rx="3" fill="#ffb066" opacity="0.18" stroke="#ffb066" stroke-width="1"/>
-        <line x1="${cx - 8}" y1="${y + 86}" x2="${cx + 8}" y2="${y + 86}" stroke="#fff7e8" stroke-width="1.2" opacity="0.55"/>
-        <line x1="${cx - 8}" y1="${y + 94}" x2="${cx + 8}" y2="${y + 94}" stroke="#fff7e8" stroke-width="1.2" opacity="0.4"/>
-      </g>
-    </g>
-    <clipPath id="tongueClip${id}"><rect x="${cx - 40}" y="${y + 72}" width="80" height="40" rx="4"/></clipPath>
-    <path d="M ${cx - 32} ${y + 76} h 10 M ${cx + 22} ${y + 76} h 10" stroke="#ff8b45" stroke-width="1.6" opacity="0.35"/>
-    ${label(cx, y + 127, '吸合指示', { size: 6.8, fill: '#b07835', weight: 700, spacing: 0.8 })}
-    ${coilPills}
-    ${mainWindows}
-    ${label(x + 86, y + 152, '主触点', { size: 6.4, fill: '#7b8793', weight: 700, spacing: 0.4 })}
-    <rect x="${x + 14}" y="${y + 180}" width="${w - 28}" height="2" rx="1" fill="#bcc6cf"/>
-    <rect x="${x + 14}" y="${y + 180}" width="${w - 28}" height="2" rx="1" fill="#ffffff" opacity="0.5"/>
-    ${portsFor(id)}
+    <rect x="${x + 12}" y="${y + 36}" width="${w - 24}" height="42" rx="6" fill="#34414d" stroke="#18212a" stroke-width="1"/>
+    ${label(cx - 6, y + 67, id, { size: 30, fill: '#ffffff', weight: 900, anchor: 'end' })}
+    ${label(cx + 6, y + 66, '交流接触器', { size: 13, fill: '#e1e9f0', weight: 800, anchor: 'start' })}
+    ${top.map(p => pill(p, 'top')).join('')}
+    ${bot.map(p => pill(p, 'bottom')).join('')}
+    <rect x="${cx - 42}" y="${y + 82}" width="84" height="48" rx="6" fill="#10171d" stroke="#0b1015" stroke-width="1.2"/>
+    <clipPath id="tongueClip${id}"><rect x="${cx - 38}" y="${y + 86}" width="76" height="40" rx="4"/></clipPath>
+    <g clip-path="url(#tongueClip${id})"><g class="km-tongue" data-tongue="${id}">
+      <rect x="${cx - 15}" y="${y + 86}" width="30" height="40" rx="5" fill="url(#tongueGrad)" stroke="#8d6e35" stroke-width="1"/>
+      <rect class="tongue-face" x="${cx - 11}" y="${y + 104}" width="22" height="16" rx="3" fill="#ffb066" opacity="0.18" stroke="#ffb066" stroke-width="1"/>
+    </g></g>
+    <rect x="${x + 14}" y="${y + 136}" width="78" height="28" rx="5" fill="#28333e" stroke="#11181f" stroke-width="1"/>
+    ${label(x + 53, y + 154, 'COIL · A1 A2', { size: 10.5, fill: '#f4f7fa', weight: 800 })}
+    ${wins}
+    ${portsFor(c.id)}
   </g>`;
 }
 
@@ -598,8 +587,6 @@ function renderCT(c) {
   const { x, y, w, h } = c.rect;
   const p1 = c.ports.find(p => p.port === 'P1');
   const px = p1.x, py = y + 64;
-  const idx = c.id.slice(2);
-  // 二次侧引线：从铁芯右侧绕组到右边缘 S1 / S2 端子
   const s1 = c.ports.find(p => p.port === 'S1'), s2 = c.ports.find(p => p.port === 'S2');
   return `<g class="component ct" data-comp="${c.id}" filter="url(#dropShadow)">
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="#3b4652" stroke="#1a222a" stroke-width="1.4"/>
@@ -607,25 +594,30 @@ function renderCT(c) {
     <!-- 穿芯一次导体（与 P1/P2 直通） -->
     <rect x="${px - 5}" y="${y + 4}" width="10" height="${h - 8}" rx="3" fill="url(#copper)" stroke="#7a3f18" stroke-width="0.9"/>
     <rect x="${px - 2}" y="${y + 8}" width="1.8" height="${h - 16}" fill="#ffe6cf" opacity="0.55"/>
-    <!-- 环形铁芯 -->
-    <path d="M ${px} ${py - 34} a 34 34 0 1 0 0.01 0 Z M ${px} ${py - 17} a 17 17 0 1 1 -0.01 0 Z" fill="url(#coreIron)" fill-rule="evenodd" stroke="#39434e" stroke-width="1.2"/>
-    <circle cx="${px}" cy="${py}" r="25.5" fill="none" stroke="#6d7b89" stroke-width="5" stroke-dasharray="2.4 2.6" opacity="0.55"/>
+    <!-- 环形铁芯（外 r33 / 内 r17） -->
+    <path d="M ${px} ${py - 33} a 33 33 0 1 0 0.01 0 Z M ${px} ${py - 17} a 17 17 0 1 1 -0.01 0 Z" fill="url(#coreIron)" fill-rule="evenodd" stroke="#39434e" stroke-width="1.2"/>
+    <circle cx="${px}" cy="${py}" r="25" fill="none" stroke="#6d7b89" stroke-width="4.4" stroke-dasharray="2.2 2.6" opacity="0.5"/>
     <!-- 二次绕组示意（铁芯右半边） -->
-    <path d="M ${px + 12} ${py - 28} A 31 31 0 0 1 ${px + 12} ${py + 28}" fill="none" stroke="#c9853d" stroke-width="3.4" stroke-linecap="round" stroke-dasharray="2 4.4" opacity="0.9"/>
-    <!-- 二次侧端子到铁芯的引线 -->
-    <path d="M ${px + 17} ${py - 14} C ${px + 52} ${py - 20}, ${x + w - 40} ${s1.y - 6}, ${x + w - 14} ${s1.y}" fill="none" stroke="#222a32" stroke-width="1.8" stroke-linecap="round" opacity="0.8"/>
-    <path d="M ${px + 17} ${py + 14} C ${px + 52} ${py + 20}, ${x + w - 40} ${s2.y + 6}, ${x + w - 14} ${s2.y}" fill="none" stroke="#222a32" stroke-width="1.8" stroke-linecap="round" opacity="0.8"/>
-    <!-- 铭牌 -->
-    <rect x="${x + 88}" y="${y + 10}" width="52" height="16" rx="3.5" fill="#33404c"/>
-    ${label(x + 114, y + 22, `${c.id} · ${idx}相`, { size: 7.8, fill: '#ffffff', weight: 800, spacing: 0.2 })}
-    ${label(x + 114, y + 38, '电流互感器', { size: 6.8, fill: '#4d5a67', weight: 700 })}
-    ${label(x + 114, y + 48, '400/5A · 0.5级', { size: 6.2, fill: '#68747f', weight: 600 })}
-    ${label(px, y + 18, 'P1', { size: 7.6, fill: '#3d4956', weight: 800 })}
-    ${label(px, y + h - 10, 'P2', { size: 7.6, fill: '#3d4956', weight: 800 })}
-    ${label(x + 22, y + h - 10, '一次侧', { size: 6.8, fill: '#8a5a12', weight: 800 })}
-    ${label(x + w - 22, y + s1.y - 16, 'S1', { size: 7.2, fill: '#3d4956', weight: 800 })}
-    ${label(x + w - 22, y + s2.y - 16, 'S2', { size: 7.2, fill: '#3d4956', weight: 800 })}
-    ${label(x + w - 26, y + 16, '二次侧', { size: 6.4, fill: '#1d5a8a', weight: 800 })}
+    <path d="M ${px + 13} ${py - 27.6} A 30.5 30.5 0 0 1 ${px + 13} ${py + 27.6}" fill="none" stroke="#c9853d" stroke-width="3.4" stroke-linecap="round" stroke-dasharray="2 4.4" opacity="0.9"/>
+    <!-- 二次侧引线：铁芯右缘 → S1 / S2 端子（端子牌之下） -->
+    <path d="M ${px + 17} ${py - 14} C ${px + 52} ${py - 20}, ${x + w - 40} ${s1.y - 6}, ${x + w - 6} ${s1.y}" fill="none" stroke="#222a32" stroke-width="1.8" stroke-linecap="round" opacity="0.8"/>
+    <path d="M ${px + 17} ${py + 14} C ${px + 52} ${py + 20}, ${x + w - 40} ${s2.y + 6}, ${x + w - 6} ${s2.y}" fill="none" stroke="#222a32" stroke-width="1.8" stroke-linecap="round" opacity="0.8"/>
+    <!-- 一次侧端子牌 P1 / P2 -->
+    <rect x="${px - 17}" y="${y + 5}" width="34" height="21" rx="5" fill="#2d3742" stroke="#1e262e" stroke-width="0.8"/>
+    ${label(px, y + 21.5, 'P1', { size: 18.5, fill: '#ffffff', weight: 900 })}
+    <rect x="${px - 17}" y="${y + h - 26}" width="34" height="21" rx="5" fill="#2d3742" stroke="#1e262e" stroke-width="0.8"/>
+    ${label(px, y + h - 9.5, 'P2', { size: 18.5, fill: '#ffffff', weight: 900 })}
+    <!-- 右上铭牌 -->
+    <rect x="${x + 86}" y="${y + 6}" width="52" height="22" rx="4" fill="#33404c"/>
+    ${label(x + 112, y + 23, c.id, { size: 18, fill: '#ffffff', weight: 900 })}
+    <!-- 二次侧端子牌 S1 / S2 -->
+    <rect x="${x + 98}" y="${s1.y - 10}" width="42" height="20" rx="4.5" fill="#2d3742" stroke="#1e262e" stroke-width="0.8"/>
+    ${label(x + 119, s1.y + 6.6, 'S1', { size: 18, fill: '#ffffff', weight: 900 })}
+    <rect x="${x + 98}" y="${s2.y - 10}" width="42" height="20" rx="4.5" fill="#2d3742" stroke="#1e262e" stroke-width="0.8"/>
+    ${label(x + 119, s2.y + 6.6, 'S2', { size: 18, fill: '#ffffff', weight: 900 })}
+    <!-- 右下说明 -->
+    ${label(x + 112, y + 112, '电流互感器', { size: 11, fill: '#3f4c59', weight: 800 })}
+    ${label(x + 112, y + 123.5, '400/5A · 0.5级', { size: 10, fill: '#68747f', weight: 700 })}
     ${portsFor(c.id)}
   </g>`;
 }
@@ -633,34 +625,34 @@ function renderCT(c) {
 function renderMeter(c) {
   const { x, y, w, h } = c.rect;
   const cx = x + w / 2;
-  const p1 = c.ports.find(p => p.port === '1');
-  const cy = y + 46, r = 34;
-  // 圆弧刻度
+  const dCx = x + 52, dCy = y + 43, r = 21;
   let ticks = '';
   for (let i = 0; i <= 10; i++) {
     const ang = (-200 + i * 22) * Math.PI / 180;
-    const r1 = r - 7, r2 = r - (i % 5 === 0 ? 1.5 : 3.5);
-    ticks += `<line x1="${(cx + Math.cos(ang) * r1).toFixed(1)}" y1="${(cy + Math.sin(ang) * r1).toFixed(1)}" x2="${(cx + Math.cos(ang) * r2).toFixed(1)}" y2="${(cy + Math.sin(ang) * r2).toFixed(1)}" stroke="#46525e" stroke-width="${i % 5 === 0 ? 1.3 : 0.8}"/>`;
+    const r1 = r - 5.5, r2 = r - (i % 5 === 0 ? 1.5 : 3);
+    ticks += `<line x1="${(dCx + Math.cos(ang) * r1).toFixed(1)}" y1="${(dCy + Math.sin(ang) * r1).toFixed(1)}" x2="${(dCx + Math.cos(ang) * r2).toFixed(1)}" y2="${(dCy + Math.sin(ang) * r2).toFixed(1)}" stroke="#46525e" stroke-width="${i % 5 === 0 ? 1.2 : 0.7}"/>`;
   }
+  const needleOx = dCx, needleOy = dCy + 8;
   return `<g class="component ammeter" data-comp="${c.id}" data-meter="${c.id}" data-live="false" filter="url(#dropShadow)">
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" fill="#2f3943" stroke="#161d24" stroke-width="1.5"/>
     <rect x="${x + 4}" y="${y + 4}" width="${w - 8}" height="${h - 8}" rx="6" fill="url(#moduleFace)" stroke="#98a4af" stroke-width="0.9"/>
+    ${label(cx, y + 14, c.id, { size: 12.5, fill: '#33404c', weight: 900 })}
     <!-- 表盘 -->
-    <circle cx="${cx}" cy="${cy}" r="${r + 4}" fill="#c9d1d9" stroke="#7f8b96" stroke-width="1"/>
-    <circle cx="${cx}" cy="${cy}" r="${r}" fill="url(#meterDial)" stroke="#55616d" stroke-width="1.2"/>
+    <circle cx="${dCx}" cy="${dCy}" r="${r + 3.5}" fill="#c9d1d9" stroke="#7f8b96" stroke-width="1"/>
+    <circle cx="${dCx}" cy="${dCy}" r="${r}" fill="url(#meterDial)" stroke="#55616d" stroke-width="1.1"/>
     ${ticks}
-    <path d="M ${cx - 11} ${cy - 12} A 18 18 0 0 1 ${cx + 11} ${cy - 12}" fill="none" stroke="#d0352c" stroke-width="2"/>
-    <g class="meter-needle" data-needle="${c.id}" style="transform-origin: ${cx}px ${cy + 8}px; transform: rotate(-62deg)">
-      <line x1="${cx}" y1="${cy + 8}" x2="${cx}" y2="${cy - 26}" stroke="#1c242c" stroke-width="1.8" stroke-linecap="round"/>
+    <path d="M ${dCx - 9} ${dCy - 9} A 13 13 0 0 1 ${dCx + 9} ${dCy - 9}" fill="none" stroke="#d0352c" stroke-width="1.8"/>
+    <text x="${dCx}" y="${dCy - 4}" text-anchor="middle" font-size="11" font-weight="800" fill="#1c2833" font-family="Georgia, 'Times New Roman', serif">A</text>
+    <g class="meter-needle" data-needle="${c.id}" style="transform-origin: ${needleOx}px ${needleOy}px; transform: rotate(-62deg)">
+      <line x1="${dCx}" y1="${dCy + 8}" x2="${dCx}" y2="${dCy - 19}" stroke="#1c242c" stroke-width="1.8" stroke-linecap="round"/>
     </g>
-    <circle cx="${cx}" cy="${cy + 8}" r="4.2" fill="#39434e" stroke="#0d1217" stroke-width="0.8"/>
-    <text x="${cx}" y="${cy - 10}" text-anchor="middle" font-size="12" font-weight="800" fill="#1c2833" font-family="Georgia, 'Times New Roman', serif">A</text>
+    <circle cx="${dCx}" cy="${dCy + 8}" r="3.6" fill="#39434e" stroke="#0d1217" stroke-width="0.8"/>
     <!-- 读数窗 -->
-    <rect x="${x + 10}" y="${y + 90}" width="${w - 20}" height="22" rx="4" fill="#10171d" stroke="#0b1015" stroke-width="1"/>
-    <text class="ammeter-readout" data-reading="${c.id}" x="${cx}" y="${y + 105.5}" text-anchor="middle" font-size="11.5" font-weight="800" fill="#8fe3b0" font-family="'Consolas', 'Courier New', monospace">0.00 A</text>
-    ${label(cx, y + 20, c.id, { size: 8.6, fill: '#33404c', weight: 800 })}
-    <circle cx="${x + 14}" cy="${y + 14}" r="3.2" fill="#c7d0d8" stroke="#6d7883" stroke-width="0.7"/>
-    <circle cx="${x + w - 14}" cy="${y + 14}" r="3.2" fill="#c7d0d8" stroke="#6d7883" stroke-width="0.7"/>
+    <rect x="${x + 27}" y="${y + 74}" width="${w - 33}" height="20" rx="4" fill="#10171d" stroke="#0b1015" stroke-width="1"/>
+    <text class="ammeter-readout" data-reading="${c.id}" x="${x + w / 2 + 10}" y="${y + 89}" text-anchor="middle" font-size="11.5" font-weight="800" fill="#8fe3b0" font-family="'Consolas', 'Courier New', monospace">0.00 A</text>
+    <!-- 端口标签 1 / 2（壳内左侧） -->
+    ${label(x + 11, y + 47, '1', { size: 20, fill: '#22303d', weight: 900, anchor: 'start' })}
+    ${label(x + 11, y + 95, '2', { size: 20, fill: '#22303d', weight: 900, anchor: 'start' })}
     ${portsFor(c.id)}
   </g>`;
 }
@@ -670,139 +662,128 @@ function renderRelay(c) {
   const cx = x + w / 2;
   const top = c.ports.filter(p => p.side === 'top');
   const bot = c.ports.filter(p => p.side === 'bottom');
-  const portX = (port) => c.ports.find(p => p.port === port)?.x ?? cx;
-  const dialCx = x + 56, dialCy = y + 88, dialR = 22;
+  const dialCx = x + 48, dialCy = y + 108, dialR = 19;
   let ticks = '';
   for (let i = 0; i < 9; i++) {
     const ang = (-210 + i * 30) * Math.PI / 180;
-    const r1 = dialR + 5, r2 = dialR + 9;
+    const r1 = dialR + 4.5, r2 = dialR + 8;
     ticks += `<line x1="${(dialCx + Math.cos(ang) * r1).toFixed(1)}" y1="${(dialCy + Math.sin(ang) * r1).toFixed(1)}" x2="${(dialCx + Math.cos(ang) * r2).toFixed(1)}" y2="${(dialCy + Math.sin(ang) * r2).toFixed(1)}" stroke="#5e6b78" stroke-width="1.1"/>`;
   }
   return `<g class="component relay" data-comp="FR" data-fr-state="normal" filter="url(#dropShadow)">
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="url(#relayOuter)" stroke="#161d24" stroke-width="1.5"/>
     <rect x="${x + 5}" y="${y + 5}" width="${w - 10}" height="${h - 10}" rx="7" fill="url(#relayFace)" stroke="#aab4be" stroke-width="0.9"/>
-    <rect x="${x + 18}" y="${y + 26}" width="${w - 36}" height="26" rx="4" fill="#33404c"/>
-    ${label(cx, y + 38, 'FR · 热继电器', { size: 10.5, fill: '#ffffff', weight: 800, spacing: 0.6 })}
-    ${label(cx, y + 48, 'JR36-20 · 0.63–5A · 三极', { size: 6.5, fill: '#bcc8d3', weight: 600 })}
-    ${top.map((p, i) => label(p.x, y + 18, p.port, { size: 7.8, fill: '#3d4956', weight: 800 })).join('')}
-    ${bot.map((p, i) => label(p.x, y + h - 17, p.port, { size: 7.8, fill: '#3d4956', weight: 800 })).join('')}
-    ${label((portX('95') + portX('96')) / 2, y + 68, '95进 96出', { size: 6.2, fill: '#8a5a12', weight: 800 })}
+    <rect x="${x + 10}" y="${y + 36}" width="${w - 20}" height="42" rx="6" fill="#33404c"/>
+    ${label(cx - 6, y + 67, 'FR', { size: 30, fill: '#ffffff', weight: 900, anchor: 'end' })}
+    ${label(cx + 6, y + 66, '热继电器', { size: 13, fill: '#e1e9f0', weight: 800, anchor: 'start' })}
+    ${top.map(p => label(p.x, y + 30, p.port, { size: 21, fill: '#22303d', weight: 900 })).join('')}
+    ${bot.map(p => label(p.x, y + h - 12, p.port, { size: 21, fill: '#22303d', weight: 900 })).join('')}
     <!-- 整定旋钮 -->
-    <circle cx="${dialCx}" cy="${dialCy}" r="${dialR + 12}" fill="#dfe5eb" stroke="#b6c0ca" stroke-width="0.8"/>
+    <circle cx="${dialCx}" cy="${dialCy}" r="${dialR + 10}" fill="#dfe5eb" stroke="#b6c0ca" stroke-width="0.8"/>
     ${ticks}
     <circle cx="${dialCx}" cy="${dialCy}" r="${dialR}" fill="#3a4652" stroke="#151c23" stroke-width="1.4"/>
     <circle cx="${dialCx}" cy="${dialCy}" r="${dialR - 4}" fill="url(#handleGrad)" stroke="#0d1217" stroke-width="0.8"/>
     ${Array.from({ length: 12 }, (_, i) => { const ang = i * Math.PI / 6; return `<line x1="${dialCx + Math.cos(ang) * (dialR - 5)}" y1="${dialCy + Math.sin(ang) * (dialR - 5)}" x2="${dialCx + Math.cos(ang) * (dialR - 1)}" y2="${dialCy + Math.sin(ang) * (dialR - 1)}" stroke="#c2ccd5" stroke-width="1.1"/>`; }).join('')}
     <g class="fr-dial" data-dial="FR">
-      <line x1="${dialCx}" y1="${dialCy}" x2="${dialCx + 11}" y2="${dialCy - 10}" stroke="#ff6a3d" stroke-width="2.6" stroke-linecap="round"/>
+      <line x1="${dialCx}" y1="${dialCy}" x2="${dialCx + 10}" y2="${dialCy - 9}" stroke="#ff6a3d" stroke-width="2.6" stroke-linecap="round"/>
     </g>
-    <circle cx="${dialCx}" cy="${dialCy}" r="4" fill="#cfd7de" stroke="#2a333c" stroke-width="0.8"/>
-    ${label(dialCx, dialCy + 37, '整定电流', { size: 7, fill: '#4f5c69', weight: 700 })}
-    ${label(dialCx, dialCy + 48, 'Ie = 2.5 A', { size: 8.2, fill: '#1e2b37', weight: 800 })}
+    <circle cx="${dialCx}" cy="${dialCy}" r="3.6" fill="#cfd7de" stroke="#2a333c" stroke-width="0.8"/>
+    ${label(dialCx, dialCy + 44, '整定 2.5 A', { size: 11.5, fill: '#1e2b37', weight: 900 })}
     <!-- 脱扣指示 -->
-    <rect x="${x + 104}" y="${y + 84}" width="68" height="12" rx="3" fill="#2a343e"/>
-    <circle class="trip-led" cx="${x + 113}" cy="${y + 90}" r="3.2" fill="#5b2a27"/>
-    ${label(x + 140, y + 93.2, 'TRIP', { size: 7, fill: '#f0c3bf', weight: 800, spacing: 0.6 })}
+    <rect x="${x + 94}" y="${y + 84}" width="76" height="20" rx="4" fill="#2a343e"/>
+    <circle class="trip-led" cx="${x + 105}" cy="${y + 94}" r="4" fill="#5b2a27"/>
+    ${label(x + 138, y + 98.2, 'TRIP', { size: 11, fill: '#f6d3cf', weight: 900 })}
     <!-- STOP 测试键 -->
     <g class="fr-stop" data-fr-action="stop">
-      <circle cx="${x + 126}" cy="${y + 116}" r="18" fill="#d1d8df" stroke="#a9b3bc" stroke-width="0.8"/>
-      <circle class="fr-stop-btn" cx="${x + 126}" cy="${y + 116}" r="12.5" fill="url(#btnRed)" stroke="#7e1b17" stroke-width="1.1"/>
-      <circle cx="${x + 122}" cy="${y + 112}" r="3.2" fill="#ffffff" opacity="0.4"/>
-      ${label(x + 126, y + 142, 'STOP', { size: 7.2, fill: '#a51e18', weight: 800, spacing: 0.5 })}
+      <circle cx="${x + 113}" cy="${y + 127}" r="16" fill="#d1d8df" stroke="#a9b3bc" stroke-width="0.8"/>
+      <circle class="fr-stop-btn" cx="${x + 113}" cy="${y + 127}" r="11.5" fill="url(#btnRed)" stroke="#7e1b17" stroke-width="1.1"/>
+      <circle cx="${x + 109}" cy="${y + 123}" r="3" fill="#ffffff" opacity="0.4"/>
+      ${label(x + 113, y + 157, 'STOP', { size: 10.5, fill: '#a51e18', weight: 900 })}
     </g>
     <!-- RESET 复位键 -->
     <g class="fr-reset" data-fr-action="reset">
-      <circle cx="${x + 164}" cy="${y + 116}" r="15" fill="#d1d8df" stroke="#a9b3bc" stroke-width="0.8"/>
-      <circle class="fr-reset-btn" cx="${x + 164}" cy="${y + 116}" r="10" fill="url(#btnBlue)" stroke="#134a7c" stroke-width="1.1"/>
-      <circle cx="${x + 161}" cy="${y + 112.5}" r="2.6" fill="#ffffff" opacity="0.45"/>
-      ${label(x + 164, y + 142, 'RESET', { size: 6.8, fill: '#175a94', weight: 800, spacing: 0.2 })}
+      <circle cx="${x + 152}" cy="${y + 127}" r="13.5" fill="#d1d8df" stroke="#a9b3bc" stroke-width="0.8"/>
+      <circle class="fr-reset-btn" cx="${x + 152}" cy="${y + 127}" r="9.5" fill="url(#btnBlue)" stroke="#134a7c" stroke-width="1.1"/>
+      <circle cx="${x + 149}" cy="${y + 124}" r="2.6" fill="#ffffff" opacity="0.45"/>
+      ${label(x + 152, y + 157, 'RESET', { size: 9.6, fill: '#175a94', weight: 900 })}
     </g>
-    <rect x="${x + 14}" y="${y + h - 30}" width="${w - 28}" height="2" rx="1" fill="#c2ccd5"/>
-    ${portsFor('FR')}
+    ${portsFor(c.id)}
   </g>`;
 }
 
 function renderButton(c) {
   const { x, y, w, h } = c.rect;
-  const cx = x + w / 2, capCy = y + 70;
+  const cx = x + w / 2;
   const top = c.ports.filter(p => p.side === 'top');
+  const bot = c.ports.filter(p => p.side === 'bottom');
+  const capCy = y + 79;
   const grad = c.variant === 'stop' ? 'btnRed' : c.variant === 'start' ? 'btnGreen' : 'btnYellow';
   const capStroke = c.variant === 'stop' ? '#771a16' : c.variant === 'start' ? '#0e5a2b' : '#7a560b';
-  const title = c.id;
-  const sub = c.variant === 'stop' ? '停止 STOP' : c.variant === 'start' ? '启动 START' : '反转 REV';
-  const kindText = c.kind === 'NC' ? '常闭 NC' : '常开 NO';
-  const tip = c.kind === 'NC' ? '无铁片为常闭' : '有铁片为常开';
+  const sub = c.variant === 'stop' ? '停止 STOP' : c.variant === 'start' ? '启动 START' : '启动 START';
   return `<g class="component pushbutton" data-comp="${c.id}" data-button="${c.id}" data-pressed="false" filter="url(#dropShadow)">
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="#49545f" stroke="#1e262e" stroke-width="1.5"/>
     <rect x="${x + 4}" y="${y + 4}" width="${w - 8}" height="${h - 8}" rx="7" fill="url(#moduleFace)" stroke="#94a0ac" stroke-width="0.9"/>
-    <rect x="${x + 8}" y="${y + 8}" width="${w - 16}" height="15" rx="3" fill="#2f3a45"/>
-    ${label(cx, y + 19, `${title} · ${kindText}`, { size: 7.4, fill: '#f5f8fa', weight: 700, spacing: 0.3 })}
-    ${top.map(p => label(p.x, y + 35, p.port, { size: 8.4, fill: '#3d4956', weight: 800 })).join('')}
+    <rect x="${x + 5}" y="${y + 31}" width="${w - 10}" height="24" rx="4" fill="#2f3a45"/>
+    ${label(cx, y + 49.2, c.id, { size: 22, fill: '#f5f8fa', weight: 900 })}
+    ${top.map(p => label(p.x, y + 27, p.port, { size: 21, fill: '#22303d', weight: 900 })).join('')}
+    ${bot.map(p => label(p.x, y + h - 10, p.port, { size: 21, fill: '#22303d', weight: 900 })).join('')}
     <!-- 安装套环 -->
-    <circle cx="${cx}" cy="${capCy}" r="28" fill="#b9c3cc" stroke="#7f8b96" stroke-width="1"/>
-    <circle cx="${cx}" cy="${capCy}" r="24" fill="#eef1f4" stroke="#9ca8b3" stroke-width="0.8"/>
-    <circle cx="${cx}" cy="${capCy}" r="20.5" fill="#1a222a"/>
+    <circle cx="${cx}" cy="${capCy}" r="21" fill="#b9c3cc" stroke="#7f8b96" stroke-width="1"/>
+    <circle cx="${cx}" cy="${capCy}" r="18" fill="#eef1f4" stroke="#9ca8b3" stroke-width="0.8"/>
+    <circle cx="${cx}" cy="${capCy}" r="15.5" fill="#1a222a"/>
     <!-- 可按压按钮帽 -->
     <g class="button-cap" data-cap="${c.id}">
-      <ellipse cx="${cx}" cy="${capCy + 3}" rx="18.5" ry="18.5" fill="#000000" opacity="0.28"/>
-      <circle cx="${cx}" cy="${capCy}" r="18.5" fill="url(#${grad})" stroke="${capStroke}" stroke-width="1.3"/>
-      <circle cx="${cx}" cy="${capCy}" r="14" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.28"/>
-      <ellipse cx="${cx - 5.5}" cy="${capCy - 7}" rx="6.5" ry="3.8" fill="#ffffff" opacity="0.36" transform="rotate(-28 ${cx - 5.5} ${capCy - 7})"/>
+      <circle cx="${cx}" cy="${capCy}" r="14" fill="url(#${grad})" stroke="${capStroke}" stroke-width="1.3"/>
+      <circle cx="${cx}" cy="${capCy}" r="10.5" fill="none" stroke="#ffffff" stroke-width="1" opacity="0.28"/>
+      <ellipse cx="${cx - 4}" cy="${capCy - 5}" rx="5" ry="3" fill="#ffffff" opacity="0.36" transform="rotate(-28 ${cx - 4} ${capCy - 5})"/>
     </g>
-    <g class="ring-press" opacity="0">${label(cx, y + 114, sub, { size: 8.4, fill: '#1f7a3f', weight: 800, spacing: 0.2 })}</g>
-    ${label(cx, y + 114, sub, { size: 8.4, fill: '#2d3945', weight: 800, spacing: 0.2 })}
-    ${label(cx, y + 126, tip, { size: 6.8, fill: '#8a5a12', weight: 700 })}
+    <g class="ring-press" opacity="0"><circle cx="${cx}" cy="${capCy}" r="23" fill="none" stroke="#2b7bf0" stroke-width="3"/></g>
+    ${label(cx, bot.length ? y + h - 30 : y + h - 12, sub, { size: bot.length ? 10.5 : 11.5, fill: '#26333f', weight: 900 })}
     ${portsFor(c.id)}
   </g>`;
 }
 
 function renderMotor(c) {
   const { x, y, w, h } = c.rect;
-  const cx = x + w / 2, cy = y + 164, r = 94;
-  const fins = Array.from({ length: 17 }, (_, i) => {
-    const ang = (-150 + i * (300 / 16)) * Math.PI / 180;
-    const x1 = cx + Math.cos(ang) * (r - 14), y1 = cy + Math.sin(ang) * (r - 14);
-    const x2 = cx + Math.cos(ang) * (r - 3), y2 = cy + Math.sin(ang) * (r - 3);
-    return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#1d334a" stroke-width="3.2" stroke-linecap="round" opacity="0.75"/>`;
+  const cx = x + w / 2, cy = y + 164, r = 90;
+  const fins = Array.from({ length: 15 }, (_, i) => {
+    const ang = (-150 + i * (300 / 14)) * Math.PI / 180;
+    return `<line x1="${(cx + Math.cos(ang) * (r - 14)).toFixed(1)}" y1="${(cy + Math.sin(ang) * (r - 14)).toFixed(1)}" x2="${(cx + Math.cos(ang) * (r - 3)).toFixed(1)}" y2="${(cy + Math.sin(ang) * (r - 3)).toFixed(1)}" stroke="#1d334a" stroke-width="3.2" stroke-linecap="round" opacity="0.75"/>`;
   }).join('');
-  const rotorSpokes = Array.from({ length: 8 }, (_, i) => {
+  const spokes = Array.from({ length: 8 }, (_, i) => {
     const ang = i * Math.PI / 4;
-    return `<line x1="${(cx + Math.cos(ang) * 38).toFixed(1)}" y1="${(cy + Math.sin(ang) * 38).toFixed(1)}" x2="${(cx + Math.cos(ang) * 68).toFixed(1)}" y2="${(cy + Math.sin(ang) * 68).toFixed(1)}" stroke="#bfd3e5" stroke-width="4" stroke-linecap="round" opacity="0.55"/>`;
+    return `<line x1="${(cx + Math.cos(ang) * 38).toFixed(1)}" y1="${(cy + Math.sin(ang) * 38).toFixed(1)}" x2="${(cx + Math.cos(ang) * 64).toFixed(1)}" y2="${(cy + Math.sin(ang) * 64).toFixed(1)}" stroke="#bfd3e5" stroke-width="4" stroke-linecap="round" opacity="0.55"/>`;
   }).join('');
   return `<g class="component motor" data-comp="M" data-motor-state="stopped" data-direction="stopped" filter="url(#dropShadow)">
     <!-- 底座 -->
-    <path d="M ${cx - 82} ${cy + 72} L ${cx + 82} ${cy + 72} L ${cx + 96} ${cy + 108} L ${cx - 96} ${cy + 108} Z" fill="#324b63" stroke="#1b2d40" stroke-width="1.4"/>
-    <rect x="${cx - 106}" y="${cy + 106}" width="212" height="14" rx="4" fill="#263c52" stroke="#152535" stroke-width="1.3"/>
+    <path d="M ${cx - 78} ${cy + 68} L ${cx + 78} ${cy + 68} L ${cx + 92} ${cy + 104} L ${cx - 92} ${cy + 104} Z" fill="#324b63" stroke="#1b2d40" stroke-width="1.4"/>
+    <rect x="${cx - 100}" y="${cy + 102}" width="200" height="14" rx="4" fill="#263c52" stroke="#152535" stroke-width="1.3"/>
     <circle cx="${cx}" cy="${cy}" r="${r + 4}" fill="#172a3d" opacity="0.32" transform="translate(0,5)"/>
     <!-- 接线盒 -->
-    <rect x="${cx - 100}" y="${y}" width="176" height="56" rx="7" fill="#3d5872" stroke="#1a2c3f" stroke-width="1.4"/>
-    <rect x="${cx - 94}" y="${y + 8}" width="164" height="42" rx="5" fill="#557590" stroke="#273f56" stroke-width="0.9"/>
-    ${c.ports.map(p => label(p.x, y + 21, p.port, { size: 8.4, fill: '#f3f7fa', weight: 800 })).join('')}
-    ${label(cx, y + 42, '接线盒 · U  V  W  PE', { size: 7.6, fill: '#dbe7f0', weight: 700 })}
+    <rect x="${cx - 100}" y="${y}" width="184" height="56" rx="7" fill="#3d5872" stroke="#1a2c3f" stroke-width="1.4"/>
+    <rect x="${cx - 94}" y="${y + 5}" width="172" height="46" rx="5" fill="#557590" stroke="#273f56" stroke-width="0.9"/>
+    ${c.ports.map(p => label(p.x, y + 27, p.port, { size: 21, fill: '#ffffff', weight: 900 })).join('')}
+    ${label(cx, y + 46, '接线盒 · U  V  W  PE', { size: 10.2, fill: '#dbe7f0', weight: 800 })}
     <!-- 机身 -->
     <circle cx="${cx}" cy="${cy}" r="${r}" fill="url(#motorBody)" stroke="#16293c" stroke-width="2.4"/>
-    <circle cx="${cx}" cy="${cy}" r="${r - 10}" fill="none" stroke="#9ab4cb" stroke-width="1.2" opacity="0.45"/>
+    <circle cx="${cx}" cy="${cy}" r="${r - 9}" fill="none" stroke="#9ab4cb" stroke-width="1.2" opacity="0.45"/>
     ${fins}
     <!-- 旋转部分 -->
     <g class="motor-rotor" data-rotor="M" style="transform-origin: ${cx}px ${cy}px">
-      ${rotorSpokes}
-      <circle cx="${cx}" cy="${cy}" r="72" fill="none" stroke="#a8c2d8" stroke-width="2" stroke-dasharray="10 9" opacity="0.45"/>
-      <path d="M ${cx} ${cy - 72} l -8 14 l 16 0 z" fill="#ffb24d" stroke="#7d4c10" stroke-width="0.8"/>
+      ${spokes}
+      <circle cx="${cx}" cy="${cy}" r="68" fill="none" stroke="#a8c2d8" stroke-width="2" stroke-dasharray="10 9" opacity="0.45"/>
+      <path d="M ${cx} ${cy - 68} l -8 14 l 16 0 z" fill="#ffb24d" stroke="#7d4c10" stroke-width="0.8"/>
     </g>
     <circle cx="${cx}" cy="${cy}" r="34" fill="#2b4864" stroke="#142538" stroke-width="1.6"/>
     <circle cx="${cx}" cy="${cy}" r="27" fill="url(#handleGrad)" stroke="#0b131b" stroke-width="1"/>
-    <text x="${cx}" y="${cy + 3}" text-anchor="middle" font-size="25" font-weight="800" fill="#f1f5f8" font-family="Georgia, 'Times New Roman', serif">M</text>
-    <text x="${cx}" y="${cy + 18}" text-anchor="middle" font-size="7.8" font-weight="700" fill="#c9d5e0">3~</text>
-    <!-- 铭牌 -->
-    <rect x="${cx - 58}" y="${cy + 84}" width="116" height="20" rx="3" fill="#182a3c" stroke="#0c1a28" stroke-width="0.9"/>
-    ${label(cx, cy + 97.5, 'YE3-802-4 · 0.55kW · 380V', { size: 7.6, fill: '#e4edf4', weight: 700, spacing: 0.2 })}
+    <text x="${cx}" y="${cy + 5}" text-anchor="middle" font-size="30" font-weight="900" fill="#f1f5f8" font-family="Georgia, 'Times New Roman', serif">M</text>
+    <text x="${cx}" y="${cy + 20}" text-anchor="middle" font-size="10.5" font-weight="800" fill="#c9d5e0">3~</text>
     <!-- 状态角标 -->
     <g class="motor-badge">
-      <rect x="${cx - 74}" y="${cy - 120}" width="148" height="20" rx="10" fill="#1e2d3b" stroke="#0c141c" stroke-width="1" opacity="0.94"/>
-      <circle class="motor-led" cx="${cx - 59}" cy="${cy - 110}" r="4" fill="#ffb24d" opacity="0.35"/>
-      <text class="motor-status-text" x="${cx + 5}" y="${cy - 106.4}" text-anchor="middle" font-size="8.6" font-weight="700" fill="#dbe7f0">停转 · 缺相</text>
+      <rect x="${cx - 76}" y="${cy + 78}" width="152" height="22" rx="11" fill="#1e2d3b" stroke="#0c141c" stroke-width="1" opacity="0.95"/>
+      <circle class="motor-led" cx="${cx - 58}" cy="${cy + 89}" r="4.4" fill="#ffb24d" opacity="0.35"/>
+      <text class="motor-status-text" x="${cx + 8}" y="${cy + 93.4}" text-anchor="middle" font-size="12.5" font-weight="800" fill="#e4eef6">停转 · 待机</text>
     </g>
-    ${portsFor('M')}
+    ${portsFor(c.id)}
   </g>`;
 }
 
