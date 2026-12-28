@@ -1292,9 +1292,16 @@ function toast(message, type = 'info', duration = 2400) {
   const rank = TOAST_RANK[kind] || 1;
   let shown = active();
   while (shown.length >= TOAST_MAX) {
-    const low = shown.filter(el => (TOAST_RANK[el.dataset.toastType] || 1) < rank);
-    const victim = low.length ? low[0] : shown[0];
-    removeToast(victim);
+    // 找当前显示中最旧的最低优先级条目
+    let minRank = Infinity;
+    let victimIdx = -1;
+    shown.forEach((el, i) => {
+      const r = TOAST_RANK[el.dataset.toastType] || 1;
+      if (r < minRank) { minRank = r; victimIdx = i; }
+    });
+    // 新提示的优先级比栈内所有条目都低：直接丢弃新提示，不挤掉 warn / error
+    if (minRank > rank) return;
+    removeToast(shown[victimIdx]);
     shown = active();
   }
   const el = document.createElement('div');
