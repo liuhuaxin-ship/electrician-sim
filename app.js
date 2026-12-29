@@ -8,6 +8,7 @@ import { getRefSchematic } from './ref-schematics.js';
 import {
   createExamSession, startExam, endExam, tickExam, examElapsed, examLocked as examSessionLocked,
   examCheckState, useExamCheck, submitExamSession, examUrgency,
+  serializeExamSession, restoreExamSession,
   EXAM_CHECK_LIMIT, EXAM_WARN_SECONDS, EXAM_DANGER_SECONDS,
 } from './exam-session.js';
 
@@ -132,7 +133,8 @@ const state = {
   mode: 'learning',              // learning | exam
   taskId: 'k31-04',
   selectedColor: 'L1',
-  wiresByTask: Object.fromEntries(TASKS.map(t => [t.id, []])),
+  wiresByTask: Object.fromEntries(TASKS.map(t => [t.id, []])),      // 学习模式接线（按科目）
+  examWiresByTask: Object.fromEntries(TASKS.map(t => [t.id, []])),  // 考场模式接线（按科目，与学习模式隔离）
   showRef: false,
   sideTab: 'task',               // task | diag | check | wires | ref
   sideCollapsed: false,          // 右侧信息面板是否收起（收起后画布占满整行）
@@ -148,12 +150,19 @@ const state = {
   overvoltage: false,            // 运行时：220V 负载当前是否处于过压烧毁态（不持久化）
 };
 
-// 考场会话（运行时，不持久化；纯逻辑状态机见 exam-session.js）
-const examSession = createExamSession();
+// 考场会话按科目分开维护（纯逻辑状态机见 exam-session.js）：deadlineAt / checksUsed / submitted / submitReason 随状态持久化。
+// examSession 始终指向「当前科目的考场会话」，切换科目 / 模式后由 bindExamSession() 重新绑定。
+const examSessions = new Map(TASKS.map(t => [t.id, createExamSession()]));
+let examSession = examSessions.get(state.taskId);
 
 const deviceEls = { breakers: {}, kms: {}, relay: null, buttons: {}, meters: {}, motor: null };
-const undoStacks = new Map(TASKS.map(t => [t.id, []]));
-const redoStacks = new Map(TASKS.map(t => [t.id, []]));
+// 撤销/重做历史按「模式 + 科目」分开（key = mode:taskId），学习与考场的接线互不串用
+const undoStacks = new Map();
+const redoStacks = new Map();
+for (const t of TASKS) for (const m of ['learning', 'exam']) {
+  undoStacks.set(m + ':' + t.id, []);
+  redoStacks.set(m + ':' + t.id, []);
+}
 const refRouteCache = new Map();
 
 let wireSeq = 1;
@@ -198,7 +207,40 @@ function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 function wireKey(a, b) { return a < b ? a + '|' + b : b + '|' + a; }
 function cloneWires(wires) { return (wires || []).map(w => ({ id: w.id, from: w.from, to: w.to, color: w.color })); }
 function currentTask() { return getTask(state.taskId); }
-function currentWires() { return state.wiresByTask[state.taskId] || []; }
+// 接线桶：学习模式与考场模式分开保存，学习接线不会被带入考场，考场作废/重考也只清考场桶
+function currentBucket() { return isExam() ? state.examWiresByTask : state.wiresByTask; }
+function currentWires() {
+  const bucket = currentBucket();
+  if (!Array.isArray(bucket[state.taskId])) bucket[state.taskId] = [];
+  return bucket[state.taskId];
+}
+function histKey(mode = state.mode, taskId = state.taskId) { return mode + ':' + taskId; }
+function undoStack(mode = state.mode, taskId = state.taskId) { return undoStacks.get(histKey(mode, taskId)); }
+function redoStack(mode = state.mode, taskId = state.taskId) { return redoStacks.get(histKey(mode, taskId)); }
+function getExamSession(taskId) {
+  let s = examSessions.get(taskId);
+  if (!s) { s = createExamSession(); examSessions.set(taskId, s); }
+  return s;
+}
+// 把当前会话指针绑定到当前科目的考场会话（切科目 / 切模式 / 状态恢复后调用）
+function bindExamSession() { examSession = getExamSession(state.taskId); return examSession; }
+// 当前科目会话的只读快照（学习模式下报告为未激活）
+function examSnapshot() {
+  const on = isExam() && !!examSession.active;
+  return {
+    active: on,
+    submitted: !!(on && examSession.submitted),
+    locked: examLockedNow(),
+    taskId: on ? examSession.taskId : null,
+    durationSec: on ? examSession.durationSec : 0,
+    remainingSec: on ? examSession.remainingSec : 0,
+    elapsedSec: on ? examElapsed(examSession) : 0,
+    checksUsed: on ? examSession.checksUsed : 0,
+    checkLimit: examSession.checkLimit,
+    submitReason: on ? (examSession.submitReason || '') : '',
+    urgency: on ? examUrgency(examSession) : 'idle',
+  };
+}
 function newWireId() { return 'w' + (wireSeq++); }
 function formatTime(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -208,7 +250,8 @@ function formatTime(sec) {
 }
 function isExam() { return state.mode === 'exam'; }
 // 考场规则实现：已交卷 → 画布与器件锁定；每场「检查接线」次数上限 = EXAM_CHECK_LIMIT
-function examLockedNow() { return examSessionLocked(examSession); }
+// 只有「考场模式 + 当前科会话已交卷」才锁定；学习模式不会被其他科目的休眠考场会话影响
+function examLockedNow() { return isExam() && examSessionLocked(examSession); }
 function examMinutesOf(task) {
   const m = Number(task && task.examMinutes);
   return Number.isFinite(m) && m > 0 ? m : 30;
@@ -516,8 +559,11 @@ function hydrateState() {
     source = Array.isArray(parsed.wires) ? { [state.taskId]: parsed.wires } : {};
   }
 
+  const examSource = parsed.examWiresByTask && typeof parsed.examWiresByTask === 'object' && !Array.isArray(parsed.examWiresByTask)
+    ? parsed.examWiresByTask : {};
+
   let maxSuffix = 0;
-  for (const list of Object.values(source)) {
+  for (const list of [...Object.values(source), ...Object.values(examSource)]) {
     if (!Array.isArray(list)) continue;
     for (const w of list) {
       const m = /^w(\d+)$/.exec(String(w && w.id || ''));
@@ -526,11 +572,38 @@ function hydrateState() {
   }
   wireSeq = Math.max(1, Number(parsed.nextId) || 1, maxSuffix + 1);
 
+  // 学习模式接线与考场模式接线各自按科目恢复（共用已用 id 集合，避免重号）
   const usedIds = new Set();
   for (const t of TASKS) {
     const seenPairs = new Set();
     state.wiresByTask[t.id] = sanitizeStoredWires(source[t.id], usedIds, seenPairs, t.layout.terminals);
   }
+  for (const t of TASKS) {
+    const seenPairs = new Set();
+    state.examWiresByTask[t.id] = sanitizeStoredWires(examSource[t.id], usedIds, seenPairs, t.layout.terminals);
+  }
+
+  // 分科考场会话：deadlineAt 是绝对时间戳，恢复时按 deadlineAt - now 重算剩余秒数；
+  // 已过 deadlineAt 且未交卷的会话在进入考场（启动恢复 / 切科 / 切入考场）时立即 submitExam('timeout') 自动交卷锁定。
+  const savedSessions = parsed.examSessions && typeof parsed.examSessions === 'object' && !Array.isArray(parsed.examSessions)
+    ? parsed.examSessions : null;
+  const now = Date.now();
+  for (const t of TASKS) {
+    const saved = savedSessions ? savedSessions[t.id] : null;
+    const restored = restoreExamSession(saved, { taskId: t.id, minutes: examMinutesOf(t), now });
+    examSessions.set(t.id, restored || createExamSession());
+  }
+  bindExamSession();
+}
+
+// 把各科进行中 / 已交卷的考场会话序列化为可持久化的纯数据（未开始的会话不写入）
+function serializeExamSessions(now = Date.now()) {
+  const out = {};
+  for (const t of TASKS) {
+    const data = serializeExamSession(examSessions.get(t.id), now);
+    if (data) out[t.id] = data;
+  }
+  return out;
 }
 
 function saveState() {
@@ -543,6 +616,8 @@ function saveState() {
       showRef: state.showRef,
       sideCollapsed: state.sideCollapsed,
       wiresByTask: state.wiresByTask,
+      examWiresByTask: state.examWiresByTask,
+      examSessions: serializeExamSessions(),
       nextId: wireSeq,
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -1096,7 +1171,7 @@ function renderModeUI() {
   if (exam) {
     if (submitted) {
       modeHint.innerHTML = '<strong>考场模式</strong> · 已交卷 · 画布与器件已锁定';
-      modeHint.title = '已交卷：画布与器件只读，错误端子明细已解锁供复盘；点「重新开始」可重开一场';
+      modeHint.title = '已交卷：画布与器件只读，错误端子明细已解锁供复盘；切换科目会保留各科考场进度，点「重新开始」可清空本科接线重开一场';
     } else {
       modeHint.innerHTML = '<strong>考场模式</strong> · 限时 ' + formatTime(examSession.durationSec) + ' · 检查 ' + EXAM_CHECK_LIMIT + ' 次 · 交卷后锁定';
       modeHint.title = '考场模式：倒计时归零自动交卷；说明、带电高亮与实时诊断已关闭；「检查接线」每场 ' + EXAM_CHECK_LIMIT + ' 次，仅显示分数与扣分项统计；交卷后锁定画布并解锁错误明细';
@@ -1107,6 +1182,9 @@ function renderModeUI() {
   }
   btnAuto.disabled = exam;
   btnRef.disabled = exam;
+  // 考场禁用导入：按钮置灰，文件选择与 applyImport 入口另有防护
+  btnImport.disabled = exam;
+  btnImport.title = exam ? '考场模式已禁用导入接线' : '从 JSON 导入接线';
   btnAuto.title = exam ? '考场模式已禁用一键自动接好' : '一键按标准参考接线接好并合闸演示';
   btnRef.title = exam ? '考场模式已禁用参考接线' : '在学习模式显示/隐藏半透明虚线参考接线';
   btnRef.setAttribute('aria-pressed', !exam && state.showRef ? 'true' : 'false');
@@ -1122,7 +1200,7 @@ function renderModeUI() {
     btnSubmit.disabled = !exam || submitted || !examSession.active;
     btnSubmit.title = '交卷：锁定画布与器件，并解锁错误明细供复盘';
   }
-  if (btnRetake) btnRetake.title = '重新开始：保留当前接线，重置倒计时与检查次数并解锁画布';
+  if (btnRetake) btnRetake.title = '重新开始：清空当前科目的考场接线与撤销历史，重置倒计时与检查次数并解锁画布（从零重考）';
   updateTimerDisplay();
 }
 
@@ -1146,7 +1224,7 @@ function renderTaskPanel() {
       + '<p class="panel-sub">' + esc(t.summary) + '</p>'
       + '<div class="exam-note"><strong>考场规则</strong>仅显示题目要求：端子悬停说明、带电高亮、实时诊断与参考接线均已关闭；短路时只保留机械跳闸与简短提示；过压等异常只给现象级提示，不指出具体端子。'
       + '本场限时 ' + examMinutesOf(t) + ' 分钟，倒计时归零自动交卷。「检查接线」每场仅 ' + EXAM_CHECK_LIMIT + ' 次，只给出分数与扣分项统计，交卷前不显示错误端子明细。'
-      + '交卷后画布与器件立即锁定、不可再接线或操作器件，错误端子明细同时解锁供复盘；如需重做请点「重新开始」（保留当前接线，倒计时与检查次数重置）。</div>'
+      + '交卷后画布与器件立即锁定、不可再接线或操作器件，错误端子明细同时解锁供复盘。考场内切换科目会原样保留各科的倒计时、已用检查次数与交卷状态，切回即恢复；如需重做本科，请点「重新开始」（清空本科接线与撤销历史后从零重考，倒计时与检查次数重置）。切回学习模式需确认，确认后本科考场会话作废并清空考场接线。</div>'
       + '<div class="section-title teal">可用操作</div>'
       + '<div class="info-card"><strong>接线：</strong>选线色 → 点击起点端子 → 点击终点端子。<br><strong>器件：</strong>' + esc(t.controls) + '<br><strong>检查：</strong>完成接线后点击「检查接线」（本场剩余 ' + (submitted ? 0 : leftChecks) + ' 次）。<br><strong>交卷：</strong>' + (submitted ? '已交卷，画布与器件已锁定；可在「检查结果」查看明细复盘，或点「重新开始」重考。' : '点击顶部「交卷」锁定并解锁明细；倒计时归零会自动交卷。') + '</div>';
     return;
@@ -1447,9 +1525,8 @@ function renderStatus() {
 }
 
 function renderToolbarState() {
-  const id = state.taskId;
-  btnUndo.disabled = undoStacks.get(id).length === 0;
-  btnRedo.disabled = redoStacks.get(id).length === 0;
+  btnUndo.disabled = undoStack().length === 0;
+  btnRedo.disabled = redoStack().length === 0;
   btnClear.disabled = currentWires().length === 0;
   btnRef.setAttribute('aria-pressed', !isExam() && state.showRef ? 'true' : 'false');
 }
@@ -1748,38 +1825,38 @@ function afterWiresChanged() {
 
 function commitWires(nextWires, opts = {}) {
   if (examLockedNow()) return; // 已交卷：任何接线改动一律拦截
-  const id = state.taskId;
+  const key = histKey();
   if (opts.history !== false) {
-    const stack = undoStacks.get(id);
-    stack.push(cloneWires(state.wiresByTask[id]));
+    const stack = undoStacks.get(key);
+    stack.push(cloneWires(currentWires()));
     if (stack.length > MAX_HISTORY) stack.shift();
-    redoStacks.get(id).length = 0;
+    redoStacks.get(key).length = 0;
   }
-  state.wiresByTask[id] = cloneWires(nextWires);
+  currentBucket()[state.taskId] = cloneWires(nextWires);
   afterWiresChanged();
   if (opts.toastText) toast(opts.toastText, opts.toastType || 'success');
 }
 
 function undo() {
   if (blockIfExamLocked()) return;
-  const stack = undoStacks.get(state.taskId);
+  const stack = undoStack();
   if (!stack.length) { toast('没有可撤销的操作', 'info', 1600); return; }
-  const redo = redoStacks.get(state.taskId);
+  const redo = redoStack();
   redo.push(cloneWires(currentWires()));
   if (redo.length > MAX_HISTORY) redo.shift();
-  state.wiresByTask[state.taskId] = stack.pop();
+  currentBucket()[state.taskId] = stack.pop();
   afterWiresChanged();
   toast('已撤销', 'info', 1500);
 }
 
 function redo() {
   if (blockIfExamLocked()) return;
-  const stack = redoStacks.get(state.taskId);
+  const stack = redoStack();
   if (!stack.length) { toast('没有可重做的操作', 'info', 1600); return; }
-  const undoStack = undoStacks.get(state.taskId);
-  undoStack.push(cloneWires(currentWires()));
-  if (undoStack.length > MAX_HISTORY) undoStack.shift();
-  state.wiresByTask[state.taskId] = stack.pop();
+  const undo = undoStack();
+  undo.push(cloneWires(currentWires()));
+  if (undo.length > MAX_HISTORY) undo.shift();
+  currentBucket()[state.taskId] = stack.pop();
   afterWiresChanged();
   toast('已重做', 'info', 1500);
 }
@@ -1902,9 +1979,9 @@ function requestClear() {
     confirmLabel: '清空导线',
     danger: true,
     onConfirm: () => {
-      state.wiresByTask[state.taskId] = [];
-      undoStacks.set(state.taskId, []);
-      redoStacks.set(state.taskId, []);
+      currentBucket()[state.taskId] = [];
+      undoStacks.set(histKey(), []);
+      redoStacks.set(histKey(), []);
       state.selectedWireId = null;
       state.pendingTerminal = null;
       afterWiresChanged();
@@ -1936,9 +2013,9 @@ function requestAutoWire() {
     success: true,
     onConfirm: () => {
       const wires = refs.map(w => ({ id: newWireId(), from: w.from, to: w.to, color: w.color }));
-      state.wiresByTask[task.id] = wires;
-      undoStacks.set(task.id, []);
-      redoStacks.set(task.id, []);
+      state.wiresByTask[task.id] = wires; // 一键自动接好仅在考场模式下被禁用，只会写入学习模式接线桶
+      undoStacks.set(histKey('learning', task.id), []);
+      redoStacks.set(histKey('learning', task.id), []);
       state.selectedWireId = null;
       state.pendingTerminal = null;
       state.checkResult = null;
@@ -2015,12 +2092,15 @@ function validateImport(data) {
 }
 
 function applyImport(data) {
-  if (examLockedNow()) return; // 已交卷：禁止用导入替换接线
+  // 考场模式（进行中或已交卷）一律禁止导入：导入可把别人的接线一键替换进来，是明确的作弊绕过路径
+  if (isExam() || examLockedNow()) return;
   const task = getTask(data.taskId);
   if (task.id !== state.taskId) switchTask(task.id);
   const wires = data.wires.map(w => ({ id: newWireId(), from: w.from, to: w.to, color: w.color }));
   if (data.wireColor) state.selectedColor = data.wireColor;
   state.wiresByTask[task.id] = wires;
+  undoStacks.set(histKey('learning', task.id), []);
+  redoStacks.set(histKey('learning', task.id), []);
   state.selectedWireId = null;
   state.pendingTerminal = null;
   afterWiresChanged();
@@ -2031,6 +2111,8 @@ function applyImport(data) {
 
 async function handleImportFile(file) {
   if (!file) return;
+  // 考场模式禁用导入（按钮虽已置灰，这里仍做入口防护，防止文件选择 / 拖放 / 脚本绕过）
+  if (isExam()) { toast('考场模式已禁用导入接线', 'warn', 2800); return; }
   if (blockIfExamLocked()) return;
   let text;
   try { text = await file.text(); }
@@ -2090,6 +2172,7 @@ function runCheck() {
     const left = Math.max(0, examSession.checkLimit - examSession.checksUsed);
     toast('检查未通过：' + result.score + ' 分（本场检查机会剩余 ' + left + '/' + examSession.checkLimit + ' 次；错误端子明细将在交卷后解锁，先查看「检查结果」中的扣分项统计）', 'warn', 4200);
   } else toast('检查未通过：' + result.score + ' 分，请查看「检查结果」', 'warn', 3200);
+  if (isExam()) saveState(); // 已用检查次数随考场会话持久化（刷新后不返还）
   // 手机端：抽屉默认收起，检查后自动展开并切到「检查结果」，分数立刻可见
   if (isMobileBoardLayout()) openMobileSheet('check');
 }
@@ -2151,12 +2234,57 @@ function startTimer() {
   timerHandle = setInterval(tickTimer, 1000);
 }
 
-// 页面加载 / 切科目 / 切模式时按当前模式重置计时：学习模式正计时清零；考场模式开启新一场倒计时
+// 清空某科考场接线桶与该模式的撤销/重做历史（学习模式接线在独立桶中，不受影响）
+function resetExamBucket(taskId) {
+  state.examWiresByTask[taskId] = [];
+  undoStacks.set(histKey('exam', taskId), []);
+  redoStacks.set(histKey('exam', taskId), []);
+  if (isExam() && state.taskId === taskId) {
+    state.selectedWireId = null;
+    state.pendingTerminal = null;
+  }
+}
+
+/**
+ * 进入 / 恢复当前科目的考场会话（调用前 examSession 已绑定到当前科）：
+ * - 'started'：本科没有会话（首次进入考场，或切回学习作废后重进）→ 清空本科考场接线桶与历史并新开一场（从零开考）；
+ * - 'restored'：本科已有会话（考场内切科切回、刷新重载恢复）→ 按绝对截止时间 deadlineAt 恢复剩余秒数；
+ * - 'expired'：本科会话已过 deadlineAt 且尚未交卷 → 剩余秒数归零，由调用方在布线与仿真就绪后立即 submitExam('timeout')。
+ * 已交卷的会话保持原样（冻结的剩余秒数 / 交卷原因 / 交卷时间）。
+ */
+function activateExamSession() {
+  const s = bindExamSession();
+  const now = Date.now();
+  if (s.active && s.taskId === state.taskId && s.deadlineAt > 0) {
+    if (s.submitted) return 'restored';
+    const t = tickExam(s, now);
+    return t.expired ? 'expired' : 'restored';
+  }
+  resetExamBucket(state.taskId);
+  startExam(s, { taskId: state.taskId, minutes: examMinutesOf(currentTask()), now });
+  return 'started';
+}
+
+// 恢复出的已交卷会话：评分明细不持久化，按当前考场接线重算一次最终评分并解锁明细（与交卷时的评分算法一致）
+function syncCheckForLockedSession() {
+  if (!isExam() || !examSession.active || !examSession.submitted) return false;
+  const sig = wiresSignature(currentWires());
+  if (state.checkResult && state.checkResult.wireSig === sig) return false;
+  const result = checkWiring(state.taskId, currentWires());
+  state.checkResult = { result, elapsed: examElapsed(examSession), at: Date.now(), wireSig: sig };
+  state.checkExpanded = true;
+  return true;
+}
+
+// 页面加载 / 切科目 / 切模式时按当前模式初始化计时：
+// 学习模式正计时清零且不触碰任何考场会话；考场模式恢复或新开本科会话（返回 'started' | 'restored' | 'expired' | ''）。
 function beginTimingForMode() {
   timerSeconds = 0;
-  if (isExam()) startExam(examSession, { taskId: state.taskId, minutes: examMinutesOf(currentTask()), now: Date.now() });
-  else endExam(examSession);
+  if (!isExam()) { updateTimerDisplay(); return ''; }
+  const outcome = activateExamSession();
+  syncCheckForLockedSession();
   updateTimerDisplay();
+  return outcome;
 }
 
 // 交卷（手动或倒计时归零自动）：锁定画布与器件、冻结倒计时、按当前接线给出最终评分并解锁错误明细供复盘
@@ -2173,7 +2301,9 @@ function submitExam(reason = 'manual') {
   state.hoverTerminal = null;
   hideTooltipOnly();
   cancelMobileTouch('submit');
-  submitExamSession(examSession, { now: Date.now(), reason });
+  const now = Date.now();
+  if (reason !== 'timeout') tickExam(examSession, now); // 手动交卷：先按当前时间同步剩余秒数再冻结
+  submitExamSession(examSession, { now, reason });
   // 交卷即评分：已有未过期的检查结果直接沿用，否则按最终接线重新核对（不消耗检查次数）
   const fresh = !!(state.checkResult && state.checkResult.wireSig === wiresSignature(currentWires()));
   if (!fresh) {
@@ -2187,6 +2317,7 @@ function submitExam(reason = 'manual') {
   if (hadPressed) runSimulation({ quiet: true });
   renderAllDynamic();
   updateTimerDisplay();
+  saveState(); // 交卷状态（submitted / submitReason / 冻结的剩余秒数）随状态持久化，刷新后保持锁定
   if (isMobileBoardLayout()) openMobileSheet('check');
   toast(
     reason === 'timeout'
@@ -2197,34 +2328,43 @@ function submitExam(reason = 'manual') {
   return true;
 }
 
-// 重新开始 / 重考：保留当前接线，只复位考试会话（倒计时、检查次数、锁定、器件状态）并解锁
+// 重新开始 / 重考：清空当前科目的考场接线与撤销/重做历史，复位器件，再重置倒计时、检查次数与锁定——真正从零重考
 function retakeExam() {
   if (!isExam()) return false;
   clearToasts();
   closeMobileTransient();
-  state.pendingTerminal = null;
+  activePointerButton = null;
+  hideTooltipOnly();
+  cancelMobileTouch('retake');
+  const taskId = state.taskId;
+  // 1) 清空本科考场接线桶与撤销/重做栈（学习模式接线在独立桶中，不受影响）
+  resetExamBucket(taskId);
   state.hoverTerminal = null;
   state.selectedWireId = null;
+  // 2) 旧评分/明细/选中态全部作废
   state.checkResult = null;
   state.checkExpanded = false;
   if (state.sideTab !== 'ref') state.sideTab = 'task';
-  activePointerButton = null;
-  hideTooltipOnly();
+  // 3) 器件复位到安全断电状态
   resetDevices();
-  startExam(examSession, { taskId: state.taskId, minutes: examMinutesOf(currentTask()), now: Date.now() });
+  // 4) 开启本科新一场考试（倒计时 = 规定时长、检查次数 = 0、未交卷解锁），并持久化覆盖旧会话
+  startExam(examSession, { taskId, minutes: examMinutesOf(currentTask()), now: Date.now() });
+  recomputeRoutes();
   runSimulation({ quiet: true });
   updateTimerDisplay();
   saveState();
-  toast('已重新开始：保留当前接线，倒计时与检查次数已重置，画布与器件已解锁', 'info', 3200);
+  toast('已重新开始：当前科目接线与撤销历史已清空，倒计时与检查次数已重置，画布与器件已解锁（从零重考）', 'info', 3600);
   return true;
 }
 
 function switchTask(id) {
   if (!TASKS.some(t => t.id === id) || id === state.taskId) return;
-  if (examLockedNow()) { toast('已交卷，不能切换科目；请先点「重新开始」重开一场', 'warn', 2800); return; }
   clearToasts();
   closeMobileTransient();
+  // 离开当前科前先按当前时间同步本科考场会话的剩余秒数（deadlineAt 是绝对时间戳，切回时据此恢复）
+  if (isExam() && examSession.active && !examSession.submitted) tickExam(examSession, Date.now());
   state.taskId = id;
+  bindExamSession(); // 绑定目标科的考场会话：切科再切回时原样恢复该科状态
   state.pendingTerminal = null;
   state.hoverTerminal = null;
   state.selectedWireId = null;
@@ -2237,22 +2377,68 @@ function switchTask(id) {
   applyLayout();
   refreshRefLightbox();
   buildStaticSvg();
-  beginTimingForMode(); // 学习模式计时清零；考场（未交卷）切换科目即开启新一场倒计时并重置检查次数
+  // 学习模式：正计时清零，各科接线在独立的学习桶中；考场模式：恢复目标科会话（剩余倒计时 / 已用检查次数 / 交卷锁定态），
+  // 没有会话才新开一场；已交卷的科目切换后仍保持锁定，切回时恢复。
+  const timing = beginTimingForMode();
   updateTaskTabsState();
   recomputeRoutes();
   runSimulation({ quiet: true });
+  if (timing === 'expired') submitExam('timeout'); // 切到的科目已过截止时间且未交卷：立即自动交卷锁定
   saveState();
-  toast('已切换到【' + currentTask().title + '】，器件已复位到安全断电状态', 'info', 2600);
+  if (isExam() && timing === 'expired') return; // submitExam 已给出「超时自动交卷」提示
+  if (isExam() && timing === 'restored' && examSession.submitted) {
+    toast('已切换到【' + currentTask().title + '】：本科已交卷，保持锁定；错误明细可在「检查结果」复盘，如需重做请点「重新开始」清空接线重考', 'warn', 3400);
+  } else if (isExam() && timing === 'restored') {
+    toast('已切换到【' + currentTask().title + '】：已恢复本科考场进度（剩余 ' + formatTime(examSession.remainingSec) + '，已用检查 ' + examSession.checksUsed + '/' + EXAM_CHECK_LIMIT + ' 次）', 'info', 3000);
+  } else {
+    toast('已切换到【' + currentTask().title + '】，器件已复位到安全断电状态', 'info', 2600);
+  }
 }
 
+// 切换模式：
+// - 考场 → 学习：考场进行中或已交卷都必须先确认（提示本场作废），确认后作废当前科考场会话、清空本科考场接线与撤销/重做栈；
+// - 学习 → 考场：学习接线与考场接线分桶存放，考场从零开始（不会继承学习模式接线，也不会覆盖学习接线）。
 function setMode(mode) {
   if (mode !== 'learning' && mode !== 'exam') return;
   if (mode === state.mode) return;
+  if (mode === 'learning' && isExam()) { openVoidExamConfirm(); return; }
+  applyMode(mode);
+}
+
+// 考场 → 学习的确认框：取消则原样保持考场会话；确认则由 voidExamAndGoLearning() 作废本场
+function openVoidExamConfirm() {
+  const n = currentWires().length;
+  const submitted = !!(examSession && examSession.submitted);
+  openConfirm({
+    title: '作废本场考试并切回学习模式？',
+    body: '<p>【' + esc(currentTask().title) + '】的考场会话将<b>立即作废</b>：剩余倒计时、已用检查次数'
+      + (submitted ? '、交卷结果与锁定状态' : '与作答进度') + '全部清除'
+      + (n ? '；本科<b>考场接线 ' + n + ' 根</b>与撤销/重做历史也会被清空' : '') + '。此操作不可恢复。</p>'
+      + '<p>切回学习模式后如需再考，须重新开始一场新的限时考试。学习模式原有的接线保存在独立桶中，不受影响。</p>',
+    confirmLabel: '作废并切回学习',
+    danger: true,
+    onConfirm: () => voidExamAndGoLearning(),
+  });
+}
+
+// 确认作废：结束并移除当前科考场会话（同步删除持久化记录），清空本科考场接线与撤销/重做栈，再切到学习模式
+function voidExamAndGoLearning() {
+  if (!isExam()) return;
+  const taskId = state.taskId;
+  endExam(examSession);
+  examSessions.delete(taskId);
+  resetExamBucket(taskId);
+  applyMode('learning');
+}
+
+function applyMode(mode) {
   clearToasts(); // 切模式前先清空旧提示，防止学习模式的提示残留进考场
   closeMobileTransient();
   state.mode = mode;
+  bindExamSession();
   state.pendingTerminal = null;
   state.hoverTerminal = null;
+  state.selectedWireId = null;
   // 切模式后旧评分/明细不再沿用：避免把学习模式的明细带进考场，或把已交卷的考场结果带进学习模式
   state.checkResult = null;
   state.checkExpanded = false;
@@ -2266,16 +2452,24 @@ function setMode(mode) {
     const dv = state.devices[id];
     if (dv && dv.pressed) { dv.pressed = false; dv.opening = false; hadPressed = true; }
   }
-  beginTimingForMode(); // 进入考场：按本科目规定时长开启新一场（倒计时归零、检查 0 次、未交卷）；回学习：结束考场会话并清零正计时
+  // 进入考场：恢复本科已有会话（按绝对截止时间），否则新开一场；学习模式：仅正计时清零
+  const timing = beginTimingForMode();
+  recomputeRoutes();
+  runSimulation({ quiet: true });
+  if (timing === 'expired') submitExam('timeout'); // 本科会话已过截止时间且未交卷：立即自动交卷锁定
   saveState();
-  if (hadPressed) runSimulation({ quiet: true });
-  renderAllDynamic();
-  toast(
-    mode === 'exam'
-      ? '已进入考场模式：限时 ' + formatTime(examSession.durationSec) + '（归零自动交卷），每场可检查 ' + EXAM_CHECK_LIMIT + ' 次，交卷后锁定画布并解锁明细'
-      : '已进入学习模式：悬停说明、带电高亮与实时诊断已开启',
-    'info', 3200
-  );
+  if (timing === 'expired') return; // submitExam 已给出「超时自动交卷」提示并完成渲染
+  if (mode === 'exam') {
+    if (timing === 'restored' && examSession.submitted) {
+      toast('已进入考场模式：【' + currentTask().title + '】已交卷，保持锁定；错误明细可在「检查结果」复盘，或点「重新开始」清空接线重考', 'warn', 3600);
+    } else if (timing === 'restored') {
+      toast('已进入考场模式：已恢复本科考场进度（剩余 ' + formatTime(examSession.remainingSec) + '，已用检查 ' + examSession.checksUsed + '/' + EXAM_CHECK_LIMIT + ' 次）', 'info', 3200);
+    } else {
+      toast('已进入考场模式：限时 ' + formatTime(examSession.durationSec) + '（归零自动交卷），每场可检查 ' + EXAM_CHECK_LIMIT + ' 次，交卷后锁定画布并解锁明细；考场使用独立接线，从零开始', 'info', 3600);
+    }
+  } else {
+    toast('已进入学习模式：悬停说明、带电高亮与实时诊断已开启', 'info', 3200);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -3571,10 +3765,13 @@ function init() {
   });
   bindEvents();
   bindMobileEvents();
-  beginTimingForMode(); // 学习模式正计时清零；若本地状态为考场模式则开启本场倒计时（计时器不持久化）
+  // 学习模式正计时清零；若本地状态为考场模式：按持久化的分科考场会话恢复（deadlineAt 绝对时间戳 → 剩余秒数），
+  // 本科没有会话才新开一场；已过 deadlineAt 且未交卷则在布线与仿真就绪后立即自动交卷锁定。
+  const bootTiming = beginTimingForMode();
   startTimer();
   recomputeRoutes();
   runSimulation({ quiet: true });
+  if (bootTiming === 'expired') submitExam('timeout');
   updateTaskTabsState();
   saveState();
 }
@@ -3591,7 +3788,9 @@ window.__elecSim = {
     componentCount: currentLayout().components.length,
     terminalCount: TERMINAL_LIST.length,
     wires: cloneWires(currentWires()),
-    wireCounts: Object.fromEntries(TASKS.map(t => [t.id, (state.wiresByTask[t.id] || []).length])),
+    wireCounts: Object.fromEntries(TASKS.map(t => [t.id, (currentBucket()[t.id] || []).length])),
+    examWireCounts: Object.fromEntries(TASKS.map(t => [t.id, (state.examWiresByTask[t.id] || []).length])),
+    learningWireCounts: Object.fromEntries(TASKS.map(t => [t.id, (state.wiresByTask[t.id] || []).length])),
     devices: JSON.parse(JSON.stringify(state.devices)),
     sim: state.sim ? {
       shortCircuit: state.sim.shortCircuit, tripped: state.sim.tripped, iterations: state.sim.iterations, stable: state.sim.stable,
@@ -3614,19 +3813,14 @@ window.__elecSim = {
       duplicateWires: (state.checkResult.result.duplicateWires || []).map(d => ({ wireId: d.wireId, index: d.index, from: d.from, to: d.to })),
       correctColoredRefs: state.checkResult.result.correctColoredRefs, refWireCount: state.checkResult.result.refWireCount,
       summary: state.checkResult.result.summary,
-      final: !!examSession.submitted, reason: examSession.submitReason || '',
+      final: !!(isExam() && examSession.submitted), reason: isExam() ? (examSession.submitReason || '') : '',
     } : null,
     checkExpanded: state.checkExpanded,
     overvoltage: !!state.overvoltage,
-    exam: {
-      active: examSession.active, submitted: examSession.submitted, locked: examSessionLocked(examSession),
-      taskId: examSession.taskId, durationSec: examSession.durationSec, remainingSec: examSession.remainingSec,
-      elapsedSec: examElapsed(examSession), checksUsed: examSession.checksUsed, checkLimit: examSession.checkLimit,
-      submitReason: examSession.submitReason, urgency: examUrgency(examSession),
-    },
+    exam: examSnapshot(),
     routeCount: routeMap.size,
-    undoDepth: undoStacks.get(state.taskId).length,
-    redoDepth: redoStacks.get(state.taskId).length,
+    undoDepth: undoStack().length,
+    redoDepth: redoStack().length,
   }),
   // 仅用于自动化：通过真实的端子点击逻辑接线、改色、检查
   clickTerminal: (id) => handleTerminalClick(id),
@@ -3641,19 +3835,26 @@ window.__elecSim = {
   runCheck,
   submitExam: (reason) => submitExam(reason || 'manual'),
   retakeExam: () => retakeExam(),
-  examState: () => ({
-    active: examSession.active, submitted: examSession.submitted, locked: examSessionLocked(examSession),
-    taskId: examSession.taskId, durationSec: examSession.durationSec, remainingSec: examSession.remainingSec,
-    elapsedSec: examElapsed(examSession), checksUsed: examSession.checksUsed, checkLimit: examSession.checkLimit,
-    submitReason: examSession.submitReason, urgency: examUrgency(examSession), readOnly: examLockedNow(),
-  }),
-  // 仅用于自动化：把考场截止时间提前 sec 秒并立即走一次真实计时 tick（验证倒计时归零自动交卷）
+  examState: () => ({ ...examSnapshot(), readOnly: examLockedNow() }),
+  // 仅用于自动化：直接走导入入口（考场模式下应被 applyImport 防护拦截）
+  importData: (data) => { applyImport(data); return cloneWires(currentWires()); },
+  // 仅用于自动化：查看各科考场会话（含休眠会话）的持久化字段：checksUsed / deadlineAt / submitted / submitReason / remainingSec
+  examSessions: () => Object.fromEntries(TASKS.map(t => {
+    const s = getExamSession(t.id);
+    return [t.id, {
+      active: !!s.active, submitted: !!s.submitted, checksUsed: s.checksUsed, checkLimit: s.checkLimit,
+      remainingSec: s.remainingSec, deadlineAt: s.deadlineAt, startedAt: s.startedAt,
+      submitReason: s.submitReason || '', submittedAt: s.submittedAt || 0,
+    }];
+  })),
+  // 仅用于自动化：把当前科考场截止时间提前 sec 秒并立即走一次真实计时 tick（验证倒计时归零自动交卷），随后持久化
   examAdvanceClock: (sec) => {
-    if (!examSession.active || examSession.submitted) return false;
+    if (!isExam() || !examSession.active || examSession.submitted) return false;
     const ms = Math.max(0, Number(sec) || 0) * 1000;
     examSession.deadlineAt -= ms;
     examSession.startedAt -= ms;
     tickTimer();
+    saveState();
     return true;
   },
   undo, redo,

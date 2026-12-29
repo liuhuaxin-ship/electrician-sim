@@ -1,10 +1,13 @@
 // exam-session.js — 考场模式会话状态机（倒计时 / 自动交卷 / 检查次数上限 / 交卷锁定）
 // 纯逻辑、无 DOM、无计时器副作用：时间由调用方以 now(ms) 传入，便于 selftest 直接断言。
 // 规则：
-// - 进入考场模式、切换科目（未交卷时）或点击「重新开始」都会开启一场新考试：倒计时 = 规定时长，检查机会 = EXAM_CHECK_LIMIT；
+// - 考场会话按科目分开保存（app.js 用 Map<taskId, session>）：考场内切科再切回时，原样恢复该科剩余倒计时、已用检查次数与交卷锁定态；
+// - 首次进入考场、或点击「重新开始」会开启该科的新一场考试：倒计时 = 规定时长，检查机会 = EXAM_CHECK_LIMIT；
 // - 倒计时归零由调用方根据 tickExam().expired 触发自动交卷；
 // - 交卷（手动或超时自动）后 submitted=true 即锁定：画布与器件只读，错误明细解锁供复盘；
-// - 交卷前每次「检查接线」消耗 1 次机会，机会用完后只能交卷；交卷后不可再检查。
+// - 交卷前每次「检查接线」消耗 1 次机会，机会用完后只能交卷；交卷后不可再检查；
+// - 会话可通过 serializeExamSession / restoreExamSession 持久化到 localStorage：deadlineAt 为绝对时间戳，
+//   刷新后按 deadlineAt - now 恢复剩余时间；已过 deadlineAt 且未交卷由调用方立即按 timeout 自动交卷。
 
 export const EXAM_CHECK_LIMIT = 1;      // 考场模式每场允许的「检查接线」次数上限
 export const EXAM_WARN_SECONDS = 300;   // 剩余 ≤ 5 分钟 → 计时器预警变色
@@ -122,3 +125,66 @@ export function examUrgency(session) {
   if (session.remainingSec <= EXAM_WARN_SECONDS) return 'warn';
   return 'normal';
 }
+
+/** 把会话序列化为可持久化的纯数据；未开始（inactive）的会话返回 null。
+ *  未交卷会话的 remainingSec 按 now 与绝对截止时间现算；已交卷会话保留冻结时的 remainingSec 与交卷信息。 */
+export function serializeExamSession(session, now = Date.now()) {
+  if (!session || !session.active || !(Number(session.deadlineAt) > 0)) return null;
+  const durationSec = toInt(session.durationSec, 60, 4 * 3600);
+  const remainingSec = session.submitted
+    ? toInt(session.remainingSec, 0, durationSec)
+    : Math.max(0, Math.min(durationSec, Math.ceil((session.deadlineAt - now) / 1000)));
+  return {
+    durationSec,
+    startedAt: Number(session.startedAt) || 0,
+    deadlineAt: Number(session.deadlineAt),
+    remainingSec,
+    checksUsed: toInt(session.checksUsed, 0, EXAM_CHECK_LIMIT),
+    submitted: !!session.submitted,
+    submittedAt: session.submitted ? (Number(session.submittedAt) || 0) : 0,
+    submitReason: session.submitted ? (session.submitReason === 'timeout' ? 'timeout' : 'manual') : '',
+  };
+}
+
+/**
+ * 从持久化数据恢复一场考试会话（刷新 / 重载后）：
+ * - active 由数据是否有效（deadlineAt 为正常时间戳）决定；
+ * - 未交卷：remainingSec = clamp(ceil((deadlineAt - now) / 1000), 0, durationSec)，过期时为 0；
+ *   是否过期交给调用方用 tickExam(session, now).expired 判断，并立即 submitExam('timeout') 自动交卷锁定；
+ * - 已交卷：保持冻结的 remainingSec、submitReason 与 submittedAt（超时为 0 秒）；
+ * - 无效数据（非对象、deadlineAt 非法）返回 null，由调用方按「无会话」处理。
+ */
+export function restoreExamSession(saved, { taskId = null, minutes = 30, now = Date.now() } = {}) {
+  if (!saved || typeof saved !== 'object') return null;
+  const deadlineAt = Number(saved.deadlineAt);
+  if (!Number.isFinite(deadlineAt) || deadlineAt <= 0) return null;
+  const fallbackDur = toInt((Number(minutes) || 30) * 60, 60, 4 * 3600);
+  const durRaw = Number(saved.durationSec);
+  const durationSec = Number.isFinite(durRaw) && durRaw > 0 ? toInt(durRaw, 60, 4 * 3600) : fallbackDur;
+  const s = createExamSession();
+  s.active = true;
+  s.taskId = taskId;
+  s.durationSec = durationSec;
+  s.deadlineAt = deadlineAt;
+  const startedRaw = Number(saved.startedAt);
+  s.startedAt = Number.isFinite(startedRaw) && startedRaw > 0 && startedRaw <= deadlineAt
+    ? startedRaw
+    : Math.max(0, deadlineAt - durationSec * 1000);
+  s.checkLimit = EXAM_CHECK_LIMIT;
+  s.checksUsed = toInt(saved.checksUsed, 0, EXAM_CHECK_LIMIT);
+  s.submitted = saved.submitted === true;
+  const subAt = Number(saved.submittedAt);
+  s.submittedAt = s.submitted && Number.isFinite(subAt) && subAt > 0 ? subAt : 0;
+  s.submitReason = s.submitted ? (saved.submitReason === 'timeout' ? 'timeout' : 'manual') : '';
+  if (s.submitted) {
+    const remRaw = Number(saved.remainingSec);
+    s.remainingSec = Number.isFinite(remRaw) && saved.remainingSec !== null && saved.remainingSec !== ''
+      ? toInt(remRaw, 0, durationSec)
+      : Math.max(0, Math.min(durationSec, Math.ceil((deadlineAt - now) / 1000)));
+    if (s.submitReason === 'timeout') s.remainingSec = 0;
+  } else {
+    s.remainingSec = Math.max(0, Math.min(durationSec, Math.ceil((deadlineAt - now) / 1000)));
+  }
+  return s;
+}
+

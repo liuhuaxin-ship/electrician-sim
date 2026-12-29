@@ -9,7 +9,7 @@ import { createDefaultDevices, simulate, resolveCtx, comparePartitions, getPassi
 import { TASKS, getTask, checkWiring, referenceWires, expectedColorKey, expectedColorLabel, assertReferenceClean } from './tasks.js';
 import { getLayout } from './layouts.js';
 import { TERMINALS, TERMINAL_LIST, COMPONENTS, COMPONENT_BY_ID, BOARD, OBSTACLES, WIRE_COLOR_BY_KEY } from './components.js';
-import { createExamSession, startExam, endExam, tickExam, examElapsed, examLocked, examCheckState, useExamCheck, submitExamSession, examUrgency, EXAM_CHECK_LIMIT } from './exam-session.js';
+import { createExamSession, startExam, endExam, tickExam, examElapsed, examLocked, examCheckState, useExamCheck, submitExamSession, examUrgency, serializeExamSession, restoreExamSession, EXAM_CHECK_LIMIT } from './exam-session.js';
 
 const results = [];
 function check(name, cond, detail = '') { results.push({ name, pass: !!cond, detail: cond ? '' : String(detail) }); }
@@ -744,15 +744,230 @@ try {
     endExam(b);
     check('考场-结束会话（切回学习）：endExam 复位为未激活、未锁定、不可检查（inactive）、urgency=idle', b.active === false && b.submitted === false && examLocked(b) === false && examCheckState(b).allowed === false && examCheckState(b).reason === 'inactive' && examUrgency(b) === 'idle' && b.remainingSec === 0, JSON.stringify(b));
   }
+
+  /* 8.12) 考场会话持久化纯逻辑（serializeExamSession / restoreExamSession） */
+  {
+    const t0 = 1700000000000;
+    const nowA = t0 + 61000;
+    const fresh = createExamSession();
+    check('考场持久化-序列化：未激活会话返回 null（不写入持久化）', serializeExamSession(fresh, nowA) === null, JSON.stringify(serializeExamSession(fresh, nowA)));
+    const live = createExamSession();
+    startExam(live, { taskId: 'k31-04', minutes: 30, now: t0 });
+    useExamCheck(live);
+    const dLive = serializeExamSession(live, nowA);
+    check('考场持久化-序列化未交卷：remainingSec 按 deadlineAt-now 现算（61 秒后 = 1739），保留 deadlineAt 绝对值与 checksUsed', !!dLive && dLive.deadlineAt === t0 + 1800000 && dLive.remainingSec === 1739 && dLive.checksUsed === 1 && dLive.submitted === false && dLive.submitReason === '' && dLive.submittedAt === 0 && dLive.startedAt === t0 && dLive.durationSec === 1800, JSON.stringify(dLive));
+    tickExam(live, t0 + 300000); // 手动交卷前先按当前时间同步剩余秒数（与 app.js submitExam 一致）
+    submitExamSession(live, { now: t0 + 300000, reason: 'manual' });
+    const dSub = serializeExamSession(live, nowA);
+    check('考场持久化-序列化已交卷：保留冻结的 remainingSec / submitted / submitReason / submittedAt（不随 now 变化）', !!dSub && dSub.submitted === true && dSub.submitReason === 'manual' && dSub.remainingSec === 1500 && dSub.submittedAt === t0 + 300000 && dSub.deadlineAt === t0 + 1800000 && dSub.checksUsed === 1, JSON.stringify(dSub));
+
+    const rLive = restoreExamSession({ durationSec: 1800, startedAt: t0, deadlineAt: t0 + 1800000, remainingSec: 999, checksUsed: 5, submitted: false, submittedAt: 0, submitReason: 'timeout' }, { taskId: 'k31-04', minutes: 30, now: nowA });
+    const liveTick = tickExam(rLive, nowA);
+    check('考场持久化-恢复未交卷：按 deadlineAt-now 重算剩余秒数（1739），checksUsed 越界 clamp 到 1，active/deadlineAt 原样、未交卷、未过期', !!rLive && rLive.active === true && rLive.taskId === 'k31-04' && rLive.deadlineAt === t0 + 1800000 && rLive.remainingSec === 1739 && rLive.checksUsed === 1 && rLive.submitted === false && rLive.submitReason === '' && liveTick.expired === false && liveTick.remainingSec === 1739, JSON.stringify({ rLive, liveTick }));
+    const rClamp = restoreExamSession({ durationSec: 1800, deadlineAt: t0 + 1800000, checksUsed: -3, submitted: false }, { taskId: 'k31-04', minutes: 30, now: t0 - 999999 });
+    check('考场持久化-恢复边界：checksUsed 负值 clamp 到 0，remainingSec 不超过规定时长（1800）', !!rClamp && rClamp.checksUsed === 0 && rClamp.remainingSec === 1800 && rClamp.startedAt === t0, JSON.stringify(rClamp));
+
+    const rExp = restoreExamSession({ durationSec: 1800, startedAt: t0 - 2000000, deadlineAt: t0 - 5000, remainingSec: 500, checksUsed: 0, submitted: false }, { taskId: 'k31-04', minutes: 30, now: t0 });
+    const expTick = tickExam(rExp, t0);
+    check('考场持久化-恢复过期未交卷：remainingSec=0、active=true、未交卷，tickExam(now).expired=true（调用方据此立即 submitExam timeout）', !!rExp && rExp.active === true && rExp.remainingSec === 0 && rExp.submitted === false && rExp.deadlineAt === t0 - 5000 && expTick.expired === true && expTick.remainingSec === 0, JSON.stringify({ rExp, expTick }));
+
+    const rSub = restoreExamSession({ durationSec: 1800, startedAt: t0, deadlineAt: t0 + 1800000, remainingSec: 77, checksUsed: 1, submitted: true, submittedAt: t0 + 250000, submitReason: 'manual' }, { taskId: 'k31-04', minutes: 30, now: nowA });
+    const subTick = tickExam(rSub, nowA);
+    check('考场持久化-恢复已交卷：保持 submitted/locked、冻结的 remainingSec=77、submitReason=manual、submittedAt，tickExam 不再判超时也不改动', !!rSub && rSub.submitted === true && examLocked(rSub) === true && rSub.remainingSec === 77 && rSub.submitReason === 'manual' && rSub.submittedAt === t0 + 250000 && rSub.checksUsed === 1 && subTick.expired === false && subTick.changed === false && examCheckState(rSub).allowed === false && examCheckState(rSub).reason === 'submitted', JSON.stringify({ rSub, subTick }));
+    const rTo = restoreExamSession({ durationSec: 1800, startedAt: t0, deadlineAt: t0 + 1800000, remainingSec: 500, checksUsed: 0, submitted: true, submittedAt: t0 + 1800000, submitReason: 'timeout' }, { taskId: 'k31-04', minutes: 30, now: nowA });
+    check('考场持久化-恢复已交卷(timeout)：remainingSec 强制 0、submitReason=timeout、submitted=true', !!rTo && rTo.submitted === true && rTo.remainingSec === 0 && rTo.submitReason === 'timeout' && rTo.submittedAt === t0 + 1800000 && examLocked(rTo) === true, JSON.stringify(rTo));
+
+    const badIn = [null, undefined, {}, { deadlineAt: 0 }, { deadlineAt: 'abc' }, { deadlineAt: -5 }];
+    const badOut = badIn.map(x => restoreExamSession(x, { taskId: 'k31-04', minutes: 30, now: t0 }));
+    check('考场持久化-恢复非法数据：null / 缺 deadlineAt / NaN / 负数 一律返回 null（按无会话处理）', badOut.every(x => x === null), JSON.stringify(badOut));
+
+    const sA = restoreExamSession({ durationSec: 1800, startedAt: t0, deadlineAt: t0 + 1000000, checksUsed: 1, submitted: false }, { taskId: 'k31-04', minutes: 30, now: t0 });
+    const sB = restoreExamSession({ durationSec: 2100, startedAt: t0, deadlineAt: t0 + 2000000, checksUsed: 0, submitted: false }, { taskId: 'k31-05', minutes: 35, now: t0 });
+    const bChecked = useExamCheck(sB);
+    check('考场持久化-分科会话互不影响：K31-04（1800 秒 / 已检查 1 次）与 K31-05（2100 秒 / 新检查 1 次）deadlineAt 与剩余秒数各自独立', !!sA && !!sB && bChecked === true && sA.checksUsed === 1 && sB.checksUsed === 1 && useExamCheck(sA) === false && sA.checksUsed === 1 && sA.taskId === 'k31-04' && sB.taskId === 'k31-05' && sA.durationSec === 1800 && sB.durationSec === 2100 && sA.deadlineAt === t0 + 1000000 && sB.deadlineAt === t0 + 2000000 && sA.remainingSec === 1000 && sB.remainingSec === 2000, JSON.stringify({ sA, sB }));
+  }
   }} catch (err) {
   results.push({ name: '测试运行异常', pass: false, detail: String(err && err.stack || err) });
 }
 
-const passed = results.filter(r => r.pass).length;
-const failed = results.length - passed;
-document.getElementById('summary').textContent = `共 ${results.length} 项，通过 ${passed} 项，失败 ${failed} 项`;
-document.getElementById('summary').style.color = failed ? '#c00' : '#070';
-document.getElementById('out').textContent = JSON.stringify({ total: results.length, passed, failed, results }, null, 2);
-window.__TEST_RESULT__ = { total: results.length, passed, failed, results };
+function publish() {
+  const passed = results.filter(r => r.pass).length;
+  const failed = results.length - passed;
+  document.getElementById('summary').textContent = '共 ' + results.length + ' 项，通过 ' + passed + ' 项，失败 ' + failed + ' 项';
+  document.getElementById('summary').style.color = failed ? '#c00' : '#070';
+  document.getElementById('out').textContent = JSON.stringify({ total: results.length, passed, failed, results }, null, 2);
+  window.__TEST_RESULT__ = { total: results.length, passed, failed, results };
+}
+
+/* 8.13) 防作弊闭环 DOM 实测（异步）：真实加载 index.html（可见 iframe），通过 __elecSim 与 DOM 交互验证
+   学习→考场独立接线桶 / 考场禁用导入 / 分科会话切科恢复 / 刷新持久化恢复 / 过期自动交卷 / 重考清空接线 / 切学习确认作废。
+   运行期间会临时改写 localStorage 的 electrician-sim 状态，结束后原样恢复。 */
+(async () => {
+  const KEY = 'electrician-sim:v1:state';
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  let origState = null;
+  try { origState = localStorage.getItem(KEY); } catch (e) { origState = null; }
+  const saved = (W) => { try { return JSON.parse(W.localStorage.getItem(KEY) || 'null'); } catch (e) { return null; } };
+  const clickMode = (D, mode) => { const b = D.querySelector('.mode-btn[data-mode="' + mode + '"]'); if (b) b.click(); };
+  const show = (o) => { try { return JSON.stringify(o); } catch (e) { return String(o); } };
+  async function makeFrame(tag) {
+    const f = document.createElement('iframe');
+    f.style.cssText = 'display:block;width:1400px;height:800px;border:1px solid #ccc';
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('iframe 加载超时 ' + tag)), 9000);
+      f.onload = () => { clearTimeout(t); res(); };
+      f.src = 'index.html?selftest=' + tag + '&r=' + Math.random().toString(36).slice(2);
+      document.body.appendChild(f);
+    });
+    let api = null;
+    for (let i = 0; i < 240 && !api; i++) { api = f.contentWindow.__elecSim; if (!api) await sleep(25); }
+    if (!api) throw new Error('__elecSim 未就绪 ' + tag);
+    await sleep(80);
+    return { f, W: f.contentWindow, D: f.contentDocument, api };
+  }
+  const wire = async (api, a, b) => { api.clickTerminal(a); await sleep(40); api.clickTerminal(b); await sleep(80); };
+  try {
+    localStorage.removeItem(KEY);
+
+    /* ---- 学习 → 考场：独立接线桶 + 考场禁用导入 ---- */
+    let fr = await makeFrame('s1');
+    let { D, api } = fr;
+    await wire(api, 'PWR:L1', 'QF1:L1');
+    let s = api.getState();
+    check('防作弊-学习模式先接 1 根线（学习桶 k31-04 = 1，考场桶 = 0）', s.mode === 'learning' && s.wires.length === 1 && s.learningWireCounts['k31-04'] === 1 && s.examWireCounts['k31-04'] === 0, show({ w: s.wires.length, lc: s.learningWireCounts, ec: s.examWireCounts }));
+    clickMode(D, 'exam'); await sleep(120);
+    s = api.getState();
+    check('防作弊-学习→考场：考场从零开始（0 根、无历史），学习接线保留在独立桶不被继承也不被清空', s.mode === 'exam' && s.exam.active === true && s.exam.taskId === 'k31-04' && s.wires.length === 0 && s.examWireCounts['k31-04'] === 0 && s.learningWireCounts['k31-04'] === 1 && s.undoDepth === 0 && s.redoDepth === 0, show({ exam: s.exam, w: s.wires.length, ec: s.examWireCounts, lc: s.learningWireCounts, u: s.undoDepth }));
+    check('防作弊-考场模式：导入按钮置灰禁用并提示原因', D.getElementById('btn-import').disabled === true && /禁用导入/.test(D.getElementById('btn-import').title), D.getElementById('btn-import').title + ' disabled=' + D.getElementById('btn-import').disabled);
+    await wire(api, 'PWR:L1', 'QF1:L1');
+    s = api.getState();
+    check('防作弊-考场内接线进入考场桶（考场桶 1 根、学习桶仍 1 根）', s.wires.length === 1 && s.examWireCounts['k31-04'] === 1 && s.learningWireCounts['k31-04'] === 1, show({ w: s.wires.length, ec: s.examWireCounts, lc: s.learningWireCounts }));
+    const impObj = { app: 'electrician-sim', version: 1, taskId: 'k31-04', mode: 'learning', wireColor: 'control', wires: [{ from: 'QF1:T1', to: 'FR:L1', color: 'L1' }] };
+    const input = D.getElementById('import-file');
+    const file = new fr.W.File([JSON.stringify(impObj)], 'x.json', { type: 'application/json' });
+    const dt = new fr.W.DataTransfer(); dt.items.add(file); input.files = dt.files;
+    const h0 = api.toastHistory().length;
+    input.dispatchEvent(new fr.W.Event('change', { bubbles: true }));
+    for (let i = 0; i < 100 && api.toastHistory().length === h0; i++) await sleep(25);
+    await sleep(80);
+    s = api.getState();
+    check('防作弊-考场模式文件选择导入被拦截：toast「考场模式已禁用导入接线」，原接线不变、未导入替换', s.wires.length === 1 && s.wires[0].from === 'PWR:L1' && s.wires[0].to === 'QF1:L1' && api.toastHistory().some(t => /考场模式已禁用导入/.test(t)) && D.getElementById('modal').hidden === true, show({ w: s.wires, hist: api.toastHistory().slice(-3), modalHidden: D.getElementById('modal').hidden }));
+    const impRet = api.importData(impObj); await sleep(80);
+    s = api.getState();
+    check('防作弊-考场模式 applyImport 入口防护：直接调用也不替换接线、不动学习桶', impRet.length === 1 && s.wires.length === 1 && s.wires[0].from === 'PWR:L1' && s.examWireCounts['k31-04'] === 1 && s.learningWireCounts['k31-04'] === 1, show({ w: s.wires, impRet, ec: s.examWireCounts }));
+
+    /* ---- 分科考场会话：检查计次 / 明细锁定 / 切科再切回恢复 ---- */
+    api.runCheck(); await sleep(100);
+    s = api.getState();
+    const d04a = api.examSessions()['k31-04'].deadlineAt;
+    const panelTxt1 = D.getElementById('panel-check').textContent;
+    check('防作弊-考场检查后：checksUsed=1、未交卷、明细仍锁定（checkExpanded=false，DOM 无错误明细/无查看明细按钮）', s.exam.checksUsed === 1 && s.exam.submitted === false && s.check && s.check.final === false && s.checkExpanded === false && D.querySelectorAll('#panel-check .error-item, #panel-check .error-list, #panel-check [data-check-toggle]').length === 0 && /明细已锁定/.test(panelTxt1), show({ exam: s.exam, ce: s.checkExpanded, n: D.querySelectorAll('#panel-check .error-item, #panel-check .error-list, #panel-check [data-check-toggle]').length, txt: panelTxt1.replace(/\s+/g, ' ').slice(0, 100) }));
+    api.examAdvanceClock(100); await sleep(80);
+    const d04b = api.examSessions()['k31-04'].deadlineAt;
+    api.task('k31-05'); await sleep(140);
+    s = api.getState();
+    const ses05 = api.examSessions()['k31-05'];
+    check('防作弊-考场切到 K31-05：开启该科新一场（35 分钟 = 2100 秒、检查 0 次、0 根接线），deadlineAt 与 K31-04 独立', s.taskId === 'k31-05' && s.exam.active === true && s.exam.taskId === 'k31-05' && s.exam.durationSec === 2100 && s.exam.checksUsed === 0 && s.exam.submitted === false && s.wires.length === 0 && ses05.deadlineAt > 0 && ses05.deadlineAt !== d04b, show({ exam: s.exam, ses05, d04b }));
+    api.task('k31-04'); await sleep(140);
+    s = api.getState();
+    const ses04b = api.examSessions()['k31-04'];
+    check('防作弊-切科再切回 K31-04：原样恢复 checksUsed=1、deadlineAt 不变、剩余秒数缩短（<1800）、考场接线 1 根、仍未交卷', s.taskId === 'k31-04' && s.exam.checksUsed === 1 && ses04b.deadlineAt === d04b && s.wires.length === 1 && s.wires[0].from === 'PWR:L1' && s.exam.submitted === false && s.exam.locked === false && ses04b.remainingSec < 1800 && Math.abs(ses04b.remainingSec - s.exam.remainingSec) <= 1, show({ exam: s.exam, ses04b, w: s.wires }));
+    api.submitExam('manual'); await sleep(120);
+    s = api.getState();
+    check('防作弊-K31-04 交卷：submitted/locked、submitReason=manual、check.final=true、data-exam-state=submitted、提交按钮禁用', s.exam.submitted === true && s.exam.locked === true && s.exam.submitReason === 'manual' && s.check && s.check.final === true && s.check.reason === 'manual' && s.checkExpanded === true && D.getElementById('app').dataset.examState === 'submitted' && D.getElementById('btn-submit').disabled === true, show({ exam: s.exam, check: s.check && { final: s.check.final, reason: s.check.reason }, es: D.getElementById('app').dataset.examState }));
+    api.task('k31-05'); await sleep(140);
+    s = api.getState();
+    api.toggleQF('QF1'); await sleep(60);
+    const qf05 = s.devices.QF1.closed;
+    check('防作弊-已交卷的 K31-04 切走后，K31-05 仍可正常作答与合闸（锁定不串科）', s.taskId === 'k31-05' && s.exam.active === true && s.exam.submitted === false && s.exam.locked === false && D.getElementById('app').dataset.examState === 'active' && api.getState().devices.QF1.closed === true, show({ exam: s.exam, qf05, now: api.getState().devices.QF1.closed }));
+    api.task('k31-04'); await sleep(160);
+    s = api.getState();
+    api.toggleQF('QF1'); await sleep(60);
+    check('防作弊-切回已交卷的 K31-04：恢复锁定态（锁定/明细重算解锁/合闸被拦截/计时器已交卷样式）', s.taskId === 'k31-04' && s.exam.submitted === true && s.exam.locked === true && s.exam.checksUsed === 1 && s.wires.length === 1 && s.check && s.check.final === true && s.checkExpanded === true && api.getState().devices.QF1.closed === false && D.getElementById('app').dataset.examState === 'submitted' && D.getElementById('timer-chip').classList.contains('is-submitted') && D.getElementById('timer-chip').classList.contains('is-exam'), show({ exam: s.exam, check: s.check && { final: s.check.final, score: s.check.score }, es: D.getElementById('app').dataset.examState, cls: D.getElementById('timer-chip').className }));
+
+    /* ---- 刷新持久化恢复 ---- */
+    api.task('k31-05'); await sleep(140);
+    api.examAdvanceClock(30); await sleep(80);
+    const pre = api.getState();
+    const preSes = api.examSessions();
+    const payload1 = saved(fr.W);
+    check('防作弊-持久化写入：localStorage 含 examSessions（每科 deadlineAt/checksUsed/submitted/submitReason）与 examWiresByTask', !!payload1 && !!payload1.examSessions && payload1.examSessions['k31-04'].submitted === true && payload1.examSessions['k31-04'].submitReason === 'manual' && payload1.examSessions['k31-04'].checksUsed === 1 && payload1.examSessions['k31-04'].deadlineAt === d04b && payload1.examSessions['k31-05'].submitted === false && payload1.examSessions['k31-05'].checksUsed === 0 && payload1.examSessions['k31-05'].deadlineAt === preSes['k31-05'].deadlineAt && Array.isArray(payload1.examWiresByTask['k31-04']) && payload1.examWiresByTask['k31-04'].length === 1 && Array.isArray(payload1.examWiresByTask['k31-05']) && Array.isArray(payload1.wiresByTask['k31-04']) && payload1.wiresByTask['k31-04'].length === 1, show({ es: payload1 && payload1.examSessions, ew: payload1 && payload1.examWiresByTask }));
+    fr.f.remove(); await sleep(80);
+    const b = await makeFrame('s2');
+    let s2 = b.api.getState();
+    const ses2 = b.api.examSessions();
+    check('防作弊-刷新重载后恢复：仍为考场/K31-05、未交卷、剩余秒数按 deadlineAt-now 恢复（与刷新前差 ≤ 3 秒）、deadlineAt 不变、考场接线 0 根', s2.mode === 'exam' && s2.taskId === 'k31-05' && s2.exam.active === true && s2.exam.submitted === false && s2.exam.checksUsed === 0 && s2.wires.length === 0 && s2.exam.remainingSec <= pre.exam.remainingSec + 3 && s2.exam.remainingSec >= pre.exam.remainingSec - 3 && s2.exam.remainingSec < 2100 && ses2['k31-05'].deadlineAt === preSes['k31-05'].deadlineAt, show({ exam: s2.exam, pre: pre.exam, ses2: ses2['k31-05'] }));
+    b.api.task('k31-04'); await sleep(160);
+    s2 = b.api.getState();
+    check('防作弊-刷新后切到已交卷的 K31-04：恢复交卷锁定（submitted、checksUsed=1、check 重算 final、考场接线 1 根、提交按钮禁用）', s2.taskId === 'k31-04' && s2.exam.submitted === true && s2.exam.locked === true && s2.exam.checksUsed === 1 && s2.exam.submitReason === 'manual' && s2.wires.length === 1 && s2.check && s2.check.final === true && s2.check.reason === 'manual' && b.D.getElementById('app').dataset.examState === 'submitted' && b.D.getElementById('btn-submit').disabled === true, show({ exam: s2.exam, check: s2.check && { final: s2.check.final, score: s2.check.score }, w: s2.wires.length }));
+    b.f.remove(); await sleep(80);
+
+    /* ---- 过期会话：刷新后立即自动交卷（timeout）并锁定 ---- */
+    const nowMs = Date.now();
+    const expState = {
+      version: 1, mode: 'exam', taskId: 'k31-04', wireColor: 'L1', showRef: false, sideCollapsed: false,
+      wiresByTask: { 'k31-04': [{ id: 'wL1', from: 'PWR:L1', to: 'QF1:L1', color: 'L1' }] },
+      examWiresByTask: { 'k31-04': [{ id: 'wE1', from: 'PWR:L1', to: 'QF1:L1', color: 'L1' }, { id: 'wE2', from: 'QF1:T1', to: 'FR:L1', color: 'L1' }] },
+      examSessions: { 'k31-04': { durationSec: 1800, startedAt: nowMs - 2000000, deadlineAt: nowMs - 200000, remainingSec: 200, checksUsed: 1, submitted: false, submittedAt: 0, submitReason: '' } },
+      nextId: 10,
+    };
+    const c = await (async () => {
+      localStorage.setItem(KEY, JSON.stringify(expState));
+      return await makeFrame('s3');
+    })();
+    await sleep(160);
+    const s3 = c.api.getState();
+    const ses3 = c.api.examSessions()['k31-04'];
+    check('防作弊-刷新恢复过期未交卷会话：立即超时自动交卷（submitted/timeout/locked、剩余 0、计时器 00:00、check.final 含超时文案、明细解锁）', s3.mode === 'exam' && s3.taskId === 'k31-04' && s3.exam.submitted === true && s3.exam.locked === true && s3.exam.submitReason === 'timeout' && s3.exam.remainingSec === 0 && s3.exam.checksUsed === 1 && s3.wires.length === 2 && s3.check && s3.check.final === true && s3.check.reason === 'timeout' && s3.checkExpanded === true && c.D.getElementById('timer').textContent === '00:00' && c.D.getElementById('timer-chip').classList.contains('is-submitted') && c.D.getElementById('app').dataset.examState === 'submitted' && /超时自动交卷/.test(c.D.getElementById('panel-check').textContent) && /考试时间到，已自动交卷/.test(c.api.toastHistory().join('|')), show({ exam: s3.exam, check: s3.check && { final: s3.check.final, reason: s3.check.reason }, w: s3.wires.length, timer: c.D.getElementById('timer').textContent, es: c.D.getElementById('app').dataset.examState, ses3 }));
+    const saved3 = saved(c.W);
+    c.api.toggleQF('QF1'); await sleep(60);
+    check('防作弊-超时自动交卷立即持久化（submitted/timeout/remainingSec=0）且画布器件锁定（合闸被拦截）', !!saved3 && !!saved3.examSessions && !!saved3.examSessions['k31-04'] && saved3.examSessions['k31-04'].submitted === true && saved3.examSessions['k31-04'].submitReason === 'timeout' && saved3.examSessions['k31-04'].remainingSec === 0 && saved3.examWiresByTask['k31-04'].length === 2 && c.api.getState().devices.QF1.closed === false, show({ saved: saved3 && saved3.examSessions, qf: c.api.getState().devices.QF1.closed }));
+
+    /* ---- 重新开始 / 重考：清空接线与撤销/重做历史、重置会话 ---- */
+    c.api.retakeExam(); await sleep(140);
+    let s4 = c.api.getState();
+    c.api.toggleQF('QF1'); await sleep(60);
+    const qfRetake = c.api.getState().devices.QF1.closed;
+    check('防作弊-「重新开始」清空本科考场接线（2→0）与撤销/重做栈、清旧评分、重置会话（未交卷/0 次/倒计时回满），器件复位可再操作', s4.taskId === 'k31-04' && s4.exam.active === true && s4.exam.submitted === false && s4.exam.locked === false && s4.exam.checksUsed === 0 && s4.exam.remainingSec >= 1785 && s4.exam.remainingSec <= 1800 && s4.wires.length === 0 && s4.examWireCounts['k31-04'] === 0 && s4.undoDepth === 0 && s4.redoDepth === 0 && s4.check === null && s4.checkExpanded === false && qfRetake === true && c.D.getElementById('app').dataset.examState === 'active' && c.D.getElementById('btn-undo').disabled === true && c.D.getElementById('btn-clear').disabled === true, show({ exam: s4.exam, w: s4.wires.length, u: s4.undoDepth, r: s4.redoDepth, check: s4.check, qf: qfRetake, es: c.D.getElementById('app').dataset.examState }));
+    const savedD = saved(c.W);
+    check('防作弊-「重新开始」后持久化会话重置（未交卷/0 次/新 deadlineAt）、考场桶为空，且学习桶接线未受影响（仍 1 根）', !!savedD && savedD.examSessions['k31-04'].submitted === false && savedD.examSessions['k31-04'].checksUsed === 0 && savedD.examSessions['k31-04'].deadlineAt > Date.now() && savedD.examWiresByTask['k31-04'].length === 0 && savedD.wiresByTask['k31-04'].length === 1 && s4.learningWireCounts['k31-04'] === 1, show({ saved: savedD && savedD.examSessions, savedW: savedD && savedD.examWiresByTask, savedL: savedD && savedD.wiresByTask, lc: s4.learningWireCounts }));
+
+    /* ---- 切回学习：必须确认（取消保持 / 确认作废清线清会话） ---- */
+    await wire(c.api, 'PWR:L1', 'QF1:L1');
+    c.api.runCheck(); await sleep(100);
+    clickMode(c.D, 'learning'); await sleep(100);
+    s4 = c.api.getState();
+    check('防作弊-考场进行中切学习：先弹确认框提示本场作废，未确认前仍为考场模式、会话与接线不变', c.api.modalOpen() === true && s4.mode === 'exam' && s4.exam.active === true && s4.exam.checksUsed === 1 && s4.wires.length === 1 && /作废/.test(c.D.getElementById('modal-body').textContent) && /清空/.test(c.D.getElementById('modal-body').textContent), show({ modal: c.api.modalOpen(), mode: s4.mode, w: s4.wires.length, body: c.D.getElementById('modal-body').textContent.slice(0, 120) }));
+    c.api.cancelModal(); await sleep(100);
+    s4 = c.api.getState();
+    const dBeforeE = c.api.examSessions()['k31-04'].deadlineAt;
+    check('防作弊-取消确认：留在考场，会话/已用检查次数/接线/锁定时长原样保留', c.api.modalOpen() === false && s4.mode === 'exam' && s4.exam.active === true && s4.exam.submitted === false && s4.exam.checksUsed === 1 && s4.wires.length === 1 && c.D.getElementById('app').dataset.examState === 'active', show({ modal: c.api.modalOpen(), exam: s4.exam, w: s4.wires.length }));
+    clickMode(c.D, 'learning'); await sleep(100);
+    const dlgBody = c.D.getElementById('modal-body').textContent;
+    c.api.confirmModal(); await sleep(160);
+    s4 = c.api.getState();
+    const ses4 = c.api.examSessions()['k31-04'];
+    const savedE = saved(c.W);
+    check('防作弊-确认作废：切到学习模式，本科考场会话结束并从持久化清除，本科考场接线与撤销栈清空，学习桶接线保留', s4.mode === 'learning' && s4.exam.active === false && s4.exam.submitted === false && s4.exam.locked === false && s4.exam.taskId === null && ses4.active === false && (!savedE.examSessions || !savedE.examSessions['k31-04']) && s4.examWireCounts['k31-04'] === 0 && s4.undoDepth === 0 && s4.redoDepth === 0 && s4.wires.length === 1 && s4.wires[0].from === 'PWR:L1' && s4.learningWireCounts['k31-04'] === 1 && !!savedE && savedE.examWiresByTask['k31-04'].length === 0 && s4.check === null && c.D.getElementById('app').dataset.examState === 'off' && !c.D.getElementById('timer-chip').classList.contains('is-exam') && c.D.getElementById('btn-import').disabled === false, show({ mode: s4.mode, exam: s4.exam, ses4, ec: s4.examWireCounts, w: s4.wires, lc: s4.learningWireCounts, saved: savedE && savedE.examSessions, savedW: savedE && savedE.examWiresByTask['k31-04'], es: c.D.getElementById('app').dataset.examState }));
+    // 已交卷后切学习同样先确认，确认后解除锁定
+    clickMode(c.D, 'exam'); await sleep(140);
+    c.api.submitExam('manual'); await sleep(120);
+    clickMode(c.D, 'learning'); await sleep(100);
+    s4 = c.api.getState();
+    const e6Modal = c.api.modalOpen() === true && s4.mode === 'exam' && s4.exam.submitted === true && /已交卷|交卷结果/.test(c.D.getElementById('modal-body').textContent);
+    c.api.confirmModal(); await sleep(140);
+    s4 = c.api.getState();
+    check('防作弊-已交卷后切学习：同样先弹确认框（提示清除交卷结果），确认后回学习模式并解除锁定', e6Modal && s4.mode === 'learning' && s4.exam.active === false && s4.exam.locked === false && s4.exam.submitted === false && s4.wires.length === 1 && c.D.getElementById('app').dataset.examState === 'off', show({ e6Modal, mode: s4.mode, exam: s4.exam, w: s4.wires.length, es: c.D.getElementById('app').dataset.examState }));
+    clickMode(c.D, 'exam'); await sleep(140);
+    s4 = c.api.getState();
+    check('防作弊-切学习作废后重进考场：开启全新一场（1800 秒、检查 0 次、考场 0 根），学习接线仍隔离保留', s4.mode === 'exam' && s4.exam.active === true && s4.exam.checksUsed === 0 && s4.exam.submitted === false && s4.exam.durationSec === 1800 && s4.wires.length === 0 && s4.learningWireCounts['k31-04'] === 1, show({ exam: s4.exam, w: s4.wires.length, lc: s4.learningWireCounts }));
+    c.f.remove();
+  } catch (err) {
+    results.push({ name: '防作弊异步用例运行异常', pass: false, detail: String(err && err.stack || err) });
+  } finally {
+    try { if (origState === null) localStorage.removeItem(KEY); else localStorage.setItem(KEY, origState); } catch (e) {}
+    publish();
+  }
+})();
 </script>
 </body></html>

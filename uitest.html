@@ -444,7 +444,7 @@
     check('考场前：学习模式打开参考接线', state().showRef === true && $$all('#layer-ref .ref-wire').length === 39, $$all('#layer-ref .ref-wire').length);
     clickMode('exam'); await sleep(40);
     s = state();
-    check('考场模式：进入后关闭参考接线、参考按钮与自动接好禁用', s.mode === 'exam' && s.showRef === false && $$all('#layer-ref .ref-wire').length === 0 && D.getElementById('btn-ref').disabled === true && D.getElementById('btn-auto').disabled === true, JSON.stringify({ mode: s.mode, showRef: s.showRef, refDisabled: D.getElementById('btn-ref').disabled, autoDisabled: D.getElementById('btn-auto').disabled }));
+    check('考场模式：进入后关闭参考接线、参考/自动接好/导入按钮均禁用', s.mode === 'exam' && s.showRef === false && $$all('#layer-ref .ref-wire').length === 0 && D.getElementById('btn-ref').disabled === true && D.getElementById('btn-auto').disabled === true && D.getElementById('btn-import').disabled === true && /禁用导入/.test(D.getElementById('btn-import').title), JSON.stringify({ mode: s.mode, showRef: s.showRef, refDisabled: D.getElementById('btn-ref').disabled, autoDisabled: D.getElementById('btn-auto').disabled, importDisabled: D.getElementById('btn-import').disabled }));
     check('考场模式：任务面板改为考题要求，不泄露接线要点', !/接线要点/.test($$('#panel-task').textContent) && /考场模式要求/.test($$('#panel-task').textContent), $$('#panel-task').textContent.slice(0, 80));
     check('考场模式：实时诊断面板改为不提供教学诊断', $$('#panel-diag').textContent.length > 0 && /不提供实时教学诊断/.test($$('#panel-diag').textContent), $$('#panel-diag').textContent.slice(0, 80));
     hoverTerminal('PWR:L1'); await sleep(30);
@@ -460,13 +460,12 @@
     check('考场模式：改色仍可操作且不会立即显示错色提示', state().wires.find(w => w.from === 'SB2:4' && w.to === 'KM1:14').color === 'L3' && !/与规范不符/.test($$('#panel-wires').textContent), JSON.stringify({ color: state().wires.find(w => w.from === 'SB2:4' && w.to === 'KM1:14').color, panel: $$('#panel-wires').textContent.slice(0, 60) }));
     D.getElementById('btn-check').click(); await sleep(30);
     s = state();
-    check('考场模式检查：给出 95 分、未通过、扣分项数量，但明细默认折叠', s.check && s.check.score === 95 && s.check.passed === false && s.checkExpanded === false && $$all('#panel-check .error-list').length === 0 && $$all('#panel-check .error-item').length === 0 && D.querySelector('[data-check-toggle]') && /查看明细/.test(D.querySelector('[data-check-toggle]').textContent), JSON.stringify({ score: s.check && s.check.score, expanded: s.checkExpanded, list: $$all('#panel-check .error-list').length }));
-    check('考场模式检查：摘要仅显示分数与扣分项数量，不显示逐条错误', /扣分项：/.test($$('#panel-check').textContent) && !/SB2:4 → KM1:14/.test($$('#panel-check').textContent), $$('#panel-check').textContent.slice(0, 150));
-    D.querySelector('[data-check-toggle]').click(); await sleep(30);
+    // 新规格：考场交卷前明细不进 DOM，也不存在「查看明细」按钮；只显示分数/扣分统计，面板标注「明细已锁定」与剩余检查次数
+    check('考场模式检查：给出 95 分、未通过、扣分项数量；交卷前明细不进 DOM（无错误列表、无查看明细按钮），面板标注「明细已锁定」与剩余 0/1 次', s.check && s.check.score === 95 && s.check.passed === false && s.checkExpanded === false && $$all('#panel-check .error-list').length === 0 && $$all('#panel-check .error-item').length === 0 && !D.querySelector('#panel-check [data-check-toggle]') && /明细已锁定/.test($$('#panel-check').textContent) && /剩余 0\/1 次/.test($$('#panel-check').textContent), JSON.stringify({ score: s.check && s.check.score, expanded: s.checkExpanded, list: $$all('#panel-check .error-list').length, toggle: !!D.querySelector('#panel-check [data-check-toggle]'), txt: $$('#panel-check').textContent.slice(0, 160) }));
+    check('考场模式检查：摘要仅显示分数与扣分项数量，不显示逐条错误端子', /扣分项：/.test($$('#panel-check').textContent) && !/SB2:4 → KM1:14/.test($$('#panel-check').textContent), $$('#panel-check').textContent.slice(0, 150));
+    D.getElementById('btn-check').click(); await sleep(30);
     s = state();
-    check('考场模式检查：点击查看明细后才展开逐条错误', s.checkExpanded === true && $$all('#panel-check .error-list').length === 1 && $$all('#panel-check .error-item').length === 1 && /SB2:4 → KM1:14/.test($$('#panel-check .error-list').textContent) && /收起明细/.test(D.querySelector('[data-check-toggle]').textContent), JSON.stringify({ expanded: s.checkExpanded, items: $$all('#panel-check .error-item').length }));
-    D.querySelector('[data-check-toggle]').click(); await sleep(20);
-    check('考场模式检查：可再次收起明细', state().checkExpanded === false && $$all('#panel-check .error-list').length === 0, state().checkExpanded);
+    check('考场模式检查：每场仅 1 次机会——第 2 次点击被拒（提示机会已用完），已用次数仍为 1，仍无明细与查看明细按钮', s.exam.checksUsed === 1 && s.checkExpanded === false && $$all('#panel-check .error-list').length === 0 && $$all('#panel-check .error-item').length === 0 && !D.querySelector('#panel-check [data-check-toggle]') && api.toastHistory().some(t => /机会已用完/.test(t)), JSON.stringify({ used: s.exam.checksUsed, expanded: s.checkExpanded, hist: api.toastHistory().slice(-2) }));
 
     /* 考场模式短路：机械跳闸 + 简短提示，不给具体端子 */
     clickTask('jog'); await sleep(50);
@@ -487,6 +486,11 @@
     /* ---------- 9. 导入校验（非法文件不破坏原接线） ---------- */
     clickSideTab('task');
     clickMode('learning'); await sleep(30);
+    // 新版防作弊：考场切回学习须先确认（提示本场作废）；确认后作废本科考场会话并清空本科考场接线与撤销/重做栈
+    check('考场切回学习：先弹确认框提示本场作废，确认前仍保持考场模式', D.getElementById('modal').hidden === false && /作废/.test(D.getElementById('modal-body').textContent) && state().mode === 'exam', D.getElementById('modal-body').textContent.slice(0, 80));
+    D.getElementById('modal-confirm').click(); await sleep(40);
+    s = state();
+    check('考场切回学习：确认后进入学习模式，本科考场会话作废、考场接线与撤销栈清空', s.mode === 'learning' && s.wires.length === 0 && s.undoDepth === 0 && s.redoDepth === 0 && s.exam.active === false && s.examWireCounts['k31-04'] === 0, JSON.stringify({ mode: s.mode, wires: s.wires.length, undo: s.undoDepth, exam: s.exam, ec: s.examWireCounts }));
     // 先恢复到科目一自动接好状态（22 根），用于验证「替换确认」与「非法文件不改动原接线」
     confirmAuto(); await sleep(80);
     const beforeImport = state().wires.length;
@@ -787,8 +791,9 @@
         mViewP1.z > mViewP0.z + 0.05 && mPinchMid.mode === 'pinch' && mPinchMid.pointers === 2 &&
         mAfterOne.touch.mode === 'pan' && mAfterOne.touch.pointers === 1 &&
         mPinchEnd.touch.mode === 'idle' && mPinchEnd.touch.pointers === 0 && Math.abs(mPinchEnd.z - mViewP1.z) < 0.01 &&
-        mState().pendingTerminal == null && mState().wires.length === 1,
-        JSON.stringify({ before2: mBefore2, pinch0: mPinch0, z0: mViewP0.z, z1: mViewP1.z, mid: mPinchMid, afterOne: mAfterOne, end: mPinchEnd, pending: mState().pendingTerminal, wires: mState().wires.length }));
+        // 新规格：学习→考场使用独立接线桶——此前的 1 根学习接线留在学习桶，考场从 0 根开始
+        mState().pendingTerminal == null && mState().wires.length === 0 && mState().examWireCounts['k31-04'] === 0 && mState().learningWireCounts['k31-04'] === 1,
+        JSON.stringify({ before2: mBefore2, pinch0: mPinch0, z0: mViewP0.z, z1: mViewP1.z, mid: mPinchMid, afterOne: mAfterOne, end: mPinchEnd, pending: mState().pendingTerminal, wires: mState().wires.length, ec: mState().examWireCounts, lc: mState().learningWireCounts }));
     }
   } catch (err) {
     results.push({ name: '手机端专项异常', pass: false, detail: (err && err.stack ? err.stack : String(err)) });
@@ -860,14 +865,19 @@
       !!rS.check && rS.check.final === true && rS.check.reason === 'manual' && rS.checkExpanded === true && rPc.querySelectorAll('.error-item').length >= 1 && !!rPc.querySelector('[data-check-toggle]') && /已交卷/.test(rPc.textContent) &&
       rQfAfterSubmit === false && JSON.stringify(rApi.getState().wires) === rWiresBefore && rD.getElementById('timer-chip').classList.contains('is-submitted'),
       JSON.stringify({ exam: rS.exam, items: rPc.querySelectorAll('.error-item').length, qf: rQfAfterSubmit, chip: rD.getElementById('timer-chip').className }));
+    // 新版防作弊：重新开始必须清空当前科考场接线与撤销/重做栈，真正从零重考（学习模式独立桶里的接线不受影响）
     rD.getElementById('btn-retake').click(); await sleep(100);
     rS = rApi.getState();
     rApi.toggleQF('QF1'); await sleep(50);
     const rQfRetake = rApi.getState().devices.QF1.closed;
-    check('考场 UI：点「重新开始」解锁并复位（检查 0/1 次、倒计时回满、旧评分清空、保留接线、合闸恢复可操作、交卷按钮重新可见）',
+    const rUndoBtn = rD.getElementById('btn-undo'), rClearBtn = rD.getElementById('btn-clear');
+    check('考场 UI：点「重新开始」清空本科考场接线（1→0）与撤销/重做栈、旧评分清空，解锁并复位（检查 0/1 次、倒计时回满、合闸恢复可操作、交卷按钮重新可见），学习接线保留',
       rS.exam.active === true && rS.exam.submitted === false && rS.exam.locked === false && rS.exam.checksUsed === 0 && rS.exam.remainingSec >= 1700 && rS.exam.remainingSec <= 1800 && rS.exam.taskId === 'k31-04' && rS.check === null && rS.checkExpanded === false &&
-      rS.wires.length === 1 && rApp.dataset.examState === 'active' && rVis('btn-submit') && !rVis('btn-retake') && rQfRetake === true && rD.getElementById('timer-chip').classList.contains('is-exam') && !rD.getElementById('timer-chip').classList.contains('is-submitted'),
-      JSON.stringify({ exam: rS.exam, wires: rS.wires.length, qf: rQfRetake, sb: rVis('btn-submit'), rt: rVis('btn-retake'), chip: rD.getElementById('timer-chip').className }));
+      rS.wires.length === 0 && rS.examWireCounts['k31-04'] === 0 && rS.undoDepth === 0 && rS.redoDepth === 0 && rUndoBtn.disabled === true && rClearBtn.disabled === true && rS.learningWireCounts['k31-04'] === 1 &&
+      rApp.dataset.examState === 'active' && rVis('btn-submit') && !rVis('btn-retake') && rQfRetake === true && rD.getElementById('timer-chip').classList.contains('is-exam') && !rD.getElementById('timer-chip').classList.contains('is-submitted'),
+      JSON.stringify({ exam: rS.exam, wires: rS.wires.length, ec: rS.examWireCounts, lc: rS.learningWireCounts, u: rS.undoDepth, qf: rQfRetake, sb: rVis('btn-submit'), rt: rVis('btn-retake'), chip: rD.getElementById('timer-chip').className }));
+    // 重考后重新接 1 根线，再验证倒计时归零自动交卷
+    rApi.clickTerminal('PWR:L1'); await sleep(40); rApi.clickTerminal('QF1:L1'); await sleep(80);
     const rAdv = rApi.examAdvanceClock(2000); await sleep(100);
     rS = rApi.getState();
     check('考场 UI：倒计时归零自动交卷（timeout）——提交锁定、计时器 00:00 且 is-submitted、明细解锁并标注“超时自动交卷”',
@@ -875,7 +885,107 @@
       rD.getElementById('timer').textContent === '00:00' && rD.getElementById('timer-chip').classList.contains('is-submitted') && rApp.dataset.examState === 'submitted' &&
       !!rS.check && rS.check.final === true && rS.check.reason === 'timeout' && rS.checkExpanded === true && !!rPc.querySelector('.error-list') && /超时自动交卷/.test(rPc.textContent),
       JSON.stringify({ adv: rAdv, exam: rS.exam, timer: rD.getElementById('timer').textContent, chip: rD.getElementById('timer-chip').className, check: rS.check && { final: rS.check.final, reason: rS.check.reason }, txt: (rPc.textContent || '').replace(/\s+/g, ' ').slice(0, 120) }));
-    rFrame.remove();
+    rFrame.remove(); await sleep(60);
+
+    /* 考场防作弊闭环（独立桌面 iframe + 干净 localStorage）：独立接线桶 / 禁用导入 / 分科会话切科切回 / 交卷锁定不串科 / 切学习确认作废 / 重开 */
+    try { localStorage.removeItem(KEY); } catch (e) {}
+    const gFrame = document.createElement('iframe');
+    gFrame.title = '考场防作弊闭环'; gFrame.style.cssText = 'display:block;width:1400px;height:800px;border:0';
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('防作弊 iframe 加载超时')), 9000);
+      gFrame.onload = () => { clearTimeout(timer); resolve(); };
+      gFrame.src = 'index.html?ac=uitest&t=' + Math.random().toString(36).slice(2);
+      document.body.appendChild(gFrame);
+    });
+    const gW = gFrame.contentWindow;
+    let gApi = null;
+    for (let i = 0; i < 200 && !gApi; i++) { gApi = gW.__elecSim; if (!gApi) await sleep(25); }
+    if (!gApi) throw new Error('防作弊 iframe __elecSim 未就绪');
+    const gD = gFrame.contentDocument;
+    const gTask = (id) => { const b = gD.querySelector('.task-tab[data-task="' + id + '"]'); if (!b) throw new Error('找不到科目页签 ' + id); b.click(); };
+    const rVisG = (id) => { const el = gD.getElementById(id); return !!el && gW.getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0; };
+    const gMode = (m) => { const b = gD.querySelector('.mode-btn[data-mode="' + m + '"]'); if (!b) throw new Error('找不到模式按钮 ' + m); b.click(); };
+    const gWire = async (a, b) => { gApi.clickTerminal(a); await sleep(40); gApi.clickTerminal(b); await sleep(80); };
+    await sleep(60);
+    // 学习模式先接 1 根，再切考场：考场必须从零开始，学习接线保留在独立桶
+    await gWire('PWR:L1', 'QF1:L1');
+    gMode('exam'); await sleep(120);
+    let gS = gApi.getState();
+    check('考场防作弊：学习→考场使用独立接线桶——考场从零开始（0 根、无撤销历史），学习接线保留不被继承也不被清空，开启 1800 秒新场',
+      gS.mode === 'exam' && gS.exam.active === true && gS.exam.taskId === 'k31-04' && gS.exam.durationSec === 1800 && gS.exam.checksUsed === 0 && gS.wires.length === 0 && gS.examWireCounts['k31-04'] === 0 && gS.learningWireCounts['k31-04'] === 1 && gS.undoDepth === 0 && gS.redoDepth === 0,
+      JSON.stringify({ exam: gS.exam, w: gS.wires.length, ec: gS.examWireCounts, lc: gS.learningWireCounts, u: gS.undoDepth }));
+    // 考场禁用导入：按钮置灰 + 文件选择被入口防护拦截 + 直接调用 applyImport 也被拦截
+    await gWire('PWR:L1', 'QF1:L1');
+    gApi.runCheck(); await sleep(100);
+    gS = gApi.getState();
+    const gBtnImp = gD.getElementById('btn-import');
+    check('考场防作弊：导入按钮置灰禁用并提示「考场模式已禁用导入接线」；考场接线进入考场桶（1 根），检查后 checksUsed=1 且明细仍锁定',
+      gBtnImp.disabled === true && /考场模式已禁用导入接线/.test(gBtnImp.title) && gS.wires.length === 1 && gS.examWireCounts['k31-04'] === 1 && gS.learningWireCounts['k31-04'] === 1 && gS.exam.checksUsed === 1 && gS.checkExpanded === false && !gD.querySelector('#panel-check [data-check-toggle]') && !gD.querySelector('#panel-check .error-item'),
+      JSON.stringify({ imp: gBtnImp.disabled, title: gBtnImp.title, w: gS.wires.length, ec: gS.examWireCounts, exam: gS.exam, exp: gS.checkExpanded }));
+    const gImpObj = { app: 'electrician-sim', version: 1, taskId: 'k31-04', mode: 'learning', wireColor: 'control', wires: [{ from: 'QF1:T1', to: 'FR:L1', color: 'L1' }] };
+    const gInput = gD.getElementById('import-file');
+    const gFile = new gW.File([JSON.stringify(gImpObj)], 'x.json', { type: 'application/json' });
+    const gDt = new gW.DataTransfer(); gDt.items.add(gFile); gInput.files = gDt.files;
+    const gH0 = gApi.toastHistory().length;
+    gInput.dispatchEvent(new gW.Event('change', { bubbles: true }));
+    for (let i = 0; i < 120 && gApi.toastHistory().length === gH0; i++) await sleep(25);
+    await sleep(80);
+    gS = gApi.getState();
+    const gRet = gApi.importData(gImpObj); await sleep(80);
+    const gS2 = gApi.getState();
+    check('考场防作弊：文件选择导入被 handleImportFile 拦截并 toast「考场模式已禁用导入接线」，接线不变；直接调用 applyImport 同样不替换接线',
+      gApi.toastHistory().slice(gH0).some(t => /考场模式已禁用导入接线/.test(t)) && gS.wires.length === 1 && gS.wires[0].from === 'PWR:L1' && gS.wires[0].to === 'QF1:L1' && gS.learningWireCounts['k31-04'] === 1 && gRet.length === 1 && gS2.wires.length === 1 && gS2.examWireCounts['k31-04'] === 1 && gD.getElementById('modal').hidden === true,
+      JSON.stringify({ hist: gApi.toastHistory().slice(gH0), w: gS.wires, ret: gRet, modalHidden: gD.getElementById('modal').hidden }));
+    // 分科考场会话：推进 100 秒后切到 K31-05（新场 35 分钟）再切回 K31-04 —— 原样恢复 checksUsed / deadlineAt / 接线 / 未交卷
+    gApi.examAdvanceClock(100); await sleep(80);
+    const gD04 = gApi.examSessions()['k31-04'].deadlineAt;
+    gTask('k31-05'); await sleep(140);
+    gS = gApi.getState();
+    const gSes05 = gApi.examSessions()['k31-05'];
+    check('考场防作弊：考场内切到 K31-05 开启该科独立新场（35 分钟 = 2100 秒、检查 0 次、0 根接线、独立 deadlineAt），K31-04 的 checksUsed=1 与 deadlineAt 不被覆盖',
+      gS.taskId === 'k31-05' && gS.exam.active === true && gS.exam.taskId === 'k31-05' && gS.exam.durationSec === 2100 && gS.exam.checksUsed === 0 && gS.exam.submitted === false && gS.wires.length === 0 && gSes05.deadlineAt > 0 && gSes05.deadlineAt !== gD04 && gApi.examSessions()['k31-04'].checksUsed === 1 && gApi.examSessions()['k31-04'].deadlineAt === gD04 && gApi.examSessions()['k31-04'].submitted === false,
+      JSON.stringify({ exam: gS.exam, ses05: gSes05, ses04: gApi.examSessions()['k31-04'], gD04 }));
+    gTask('k31-04'); await sleep(140);
+    gS = gApi.getState();
+    const gSaved45 = JSON.parse(gW.localStorage.getItem(KEY) || 'null');
+    check('考场防作弊：切回 K31-04 原样恢复——checksUsed=1、deadlineAt 不变、剩余秒数缩短（<1800）、考场接线 1 根、未交卷，且分科会话已持久化到 localStorage',
+      gS.taskId === 'k31-04' && gS.exam.checksUsed === 1 && gApi.examSessions()['k31-04'].deadlineAt === gD04 && gS.wires.length === 1 && gS.wires[0].from === 'PWR:L1' && gS.exam.submitted === false && gS.exam.locked === false && gS.exam.remainingSec < 1800 && gS.exam.remainingSec > 1600 && Math.abs(gApi.examSessions()['k31-04'].remainingSec - gS.exam.remainingSec) <= 1 &&
+      !!gSaved45 && !!gSaved45.examSessions && gSaved45.examSessions['k31-04'].deadlineAt === gD04 && gSaved45.examSessions['k31-04'].checksUsed === 1 && Array.isArray(gSaved45.examWiresByTask['k31-04']) && gSaved45.examWiresByTask['k31-04'].length === 1,
+      JSON.stringify({ exam: gS.exam, ses: gApi.examSessions()['k31-04'], w: gS.wires, saved: gSaved45 && gSaved45.examSessions }));
+    // 交卷锁定不串科：K31-04 交卷后切到 K31-05 仍可作答合闸；切回 K31-04 仍保持锁定
+    gApi.submitExam('manual'); await sleep(120);
+    gS = gApi.getState();
+    const gSubOk = gS.exam.submitted === true && gS.exam.locked === true && gS.exam.submitReason === 'manual' && gS.check && gS.check.final === true && gS.checkExpanded === true;
+    gTask('k31-05'); await sleep(140);
+    gS = gApi.getState();
+    gApi.toggleQF('QF1'); await sleep(60);
+    const gQf05 = gApi.getState().devices.QF1.closed;
+    gTask('k31-04'); await sleep(150);
+    gS = gApi.getState();
+    gApi.toggleQF('QF1'); await sleep(60);
+    const gQf04 = gApi.getState().devices.QF1.closed;
+    check('考场防作弊：交卷锁定不串科——K31-04 交卷后切到 K31-05 仍可正常合闸作答，切回 K31-04 恢复已交卷锁定（submitted/locked、明细重算解锁、合闸被拦截、隐藏交卷显示重新开始）',
+      gSubOk && gQf05 === true && gQf04 === false && gS.taskId === 'k31-04' && gS.exam.submitted === true && gS.exam.locked === true && gS.exam.checksUsed === 1 && gS.wires.length === 1 && gS.check && gS.check.final === true && gS.check.reason === 'manual' && gS.checkExpanded === true && !rVisG('btn-submit') && rVisG('btn-retake') && gD.getElementById('app').dataset.examState === 'submitted' && gD.getElementById('timer-chip').classList.contains('is-submitted'),
+      JSON.stringify({ subOk: gSubOk, qf05: gQf05, qf04: gQf04, exam: gS.exam, es: gD.getElementById('app').dataset.examState }));
+    // 切回学习：先确认（取消保持 / 确认作废清线清会话）
+    gMode('learning'); await sleep(100);
+    gS = gApi.getState();
+    const gModal1 = gD.getElementById('modal').hidden === false && /作废/.test(gD.getElementById('modal-body').textContent) && /清空/.test(gD.getElementById('modal-body').textContent);
+    const gStayExam = gApi.modalOpen() === true && gS.mode === 'exam' && gS.exam.active === true && gS.exam.submitted === true;
+    gApi.cancelModal(); await sleep(100);
+    gS = gApi.getState();
+    const gCancelOk = gApi.modalOpen() === false && gS.mode === 'exam' && gS.exam.submitted === true && gS.exam.checksUsed === 1 && gS.wires.length === 1 && gApi.examSessions()['k31-04'].deadlineAt === gD04;
+    gMode('learning'); await sleep(100);
+    gApi.confirmModal(); await sleep(160);
+    gS = gApi.getState();
+    const gSavedE = JSON.parse(gW.localStorage.getItem(KEY) || 'null');
+    check('考场防作弊：考场切学习先弹确认框提示本场作废并清空接线（取消则原样保持已交卷会话）；确认后切到学习模式、本科考场会话作废并清除持久化、考场接线清空、学习自身接线与 1 步撤销历史保留、导入按钮恢复可用',
+      gModal1 && gStayExam && gCancelOk && gS.mode === 'learning' && gS.exam.active === false && gS.exam.submitted === false && gS.exam.locked === false && gApi.examSessions()['k31-04'].active === false && (!gSavedE.examSessions || !gSavedE.examSessions['k31-04']) && gS.examWireCounts['k31-04'] === 0 && gS.undoDepth === 1 && gS.redoDepth === 0 && gS.wires.length === 1 && gS.wires[0].from === 'PWR:L1' && gS.learningWireCounts['k31-04'] === 1 && gD.getElementById('app').dataset.examState === 'off' && gBtnImp.disabled === false && !gD.getElementById('timer-chip').classList.contains('is-exam'),
+      JSON.stringify({ gModal1, gStayExam, gCancelOk, mode: gS.mode, exam: gS.exam, ec: gS.examWireCounts, w: gS.wires, lc: gS.learningWireCounts, u: gS.undoDepth, r: gS.redoDepth, imp: gBtnImp.disabled, chip: gD.getElementById('timer-chip').className, ses: gApi.examSessions()['k31-04'], saved: gSavedE && gSavedE.examSessions, es: gD.getElementById('app').dataset.examState, savedW: gSavedE && gSavedE.examWiresByTask['k31-04'] }));
+    gMode('exam'); await sleep(140);
+    gS = gApi.getState();
+    check('考场防作弊：作废后重进考场开启全新一场（1800 秒、检查 0 次、考场接线 0 根、考场撤销/重做栈为 0），不继承学习接线', gS.mode === 'exam' && gS.exam.active === true && gS.exam.checksUsed === 0 && gS.exam.submitted === false && gS.exam.durationSec === 1800 && gS.wires.length === 0 && gS.undoDepth === 0 && gS.redoDepth === 0 && gS.learningWireCounts['k31-04'] === 1, JSON.stringify({ exam: gS.exam, w: gS.wires.length, u: gS.undoDepth, r: gS.redoDepth, lc: gS.learningWireCounts }));
+    gFrame.remove();
   } catch (err) {
     results.push({ name: '断点切换/考场 UI 回归异常', pass: false, detail: (err && err.stack ? err.stack : String(err)) });
   }
