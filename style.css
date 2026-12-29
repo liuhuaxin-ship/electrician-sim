@@ -236,7 +236,7 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .canvas-frame { position: relative; flex: 1 1 auto; min-height: 0; background: #eef1f4; overflow: hidden; }
 .canvas-scroll { width: 100%; height: 100%; overflow: hidden; }
 .canvas-inner { width: 100%; height: 100%; min-width: 0; display: flex; align-items: center; justify-content: center; }
-#board { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-select: none; touch-action: pan-x pan-y; font-family: var(--font); }
+#board { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-select: none; touch-action: pan-x pan-y; font-family: var(--font); transform-origin: 50% 50%; }
 .canvas-frame.is-panning, .canvas-frame.is-panning #board, .canvas-frame.is-panning * { cursor: grabbing !important; }
 #layer-board, #layer-ref, #layer-components, #layer-preview, #layer-overlay { pointer-events: none; }
 #layer-wires { pointer-events: none; }
@@ -1165,6 +1165,24 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   .tooltip { display: none !important; }
   .modal-card { width: 100%; border-radius: 16px; }
   .modal-backdrop { padding: 12px; }
+
+  /* ---------- GPU 降载（手机端专项）：关闭模糊与发光滤镜，改用纯色 / 无 filter 宽描边 ---------- */
+  .top-shell { background: rgba(251, 252, 253, .97); backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+  .app[data-morient="landscape"] .m-rail { background: rgba(251, 252, 253, .96); }
+  .fault-banner, .m-more-menu, .m-rail, .side-backdrop, .m-task-sheet, .modal-backdrop, .ref-lightbox {
+    backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+  }
+  .side-backdrop { background: rgba(13, 24, 36, .42); }
+  .m-task-sheet { background: rgba(13, 24, 36, .46); }
+  .modal-backdrop { background: rgba(13, 24, 36, .55); }
+  /* 带电发光保留半透明宽描边（.wire-glow 自身 stroke），只去掉高开销 SVG filter */
+  .wire .wire-glow { filter: none !important; }
+  #layer-components, #layer-components * { filter: none !important; }
+  /* 手势期间：启用 transform 合成层并暂停脉冲 / 故障环动画，抬手恢复 */
+  .canvas-frame.is-gesturing #board { will-change: transform; }
+  .canvas-frame.is-gesturing .wire .wire-glow,
+  .canvas-frame.is-gesturing .pending-ring,
+  .canvas-frame.is-gesturing .fault-ring { animation-play-state: paused !important; }
 }
 
 /* 手机端超窄竖屏（≤374px，如 360 / 320 宽）：继续压缩顶栏，

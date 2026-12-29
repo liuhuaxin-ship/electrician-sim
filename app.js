@@ -166,6 +166,7 @@ for (const t of TASKS) for (const m of ['learning', 'exam']) {
 const refRouteCache = new Map();
 
 let wireSeq = 1;
+let suppressSave = false;        // 跨标签页同步期间抑制 saveState，避免 storage 事件回环
 let userRouter = null;
 let routeMap = new Map();
 let timerSeconds = 0;
@@ -290,6 +291,25 @@ let boardViewReady = false;
 let boardBase = { x: 0, y: 0, w: 2000, h: 1500, cx: 1000, cy: 750, x0: 0, y0: 0, x1: 2000, y1: 1500 };
 let boardPan = null;             // { pointerId, button, startX, startY, lastX, lastY, moved }
 let lastRenderedScale = 0;       // 上一次 renderBoardView 时的屏幕绝对倍率（CSS px / 画板单位）
+// 画布帧尺寸/位置缓存：只在 syncBoardView / resize / 手势起手时刷新，
+// 让 renderBoardView → boardScale()/terminalInViewport() 全程走纯计算，不再同步触发 getScreenCTM()/getBoundingClientRect()
+const frameRectCache = { w: 0, h: 0, left: 0, top: 0 };
+function refreshFrameMetrics() {
+  if (!canvasFrame) return;
+  const w = canvasFrame.clientWidth || 0, h = canvasFrame.clientHeight || 0;
+  let left = 0, top = 0;
+  if (w > 0 && h > 0 && typeof canvasFrame.getBoundingClientRect === 'function') {
+    const r = canvasFrame.getBoundingClientRect();
+    left = r.left; top = r.top;
+  }
+  frameRectCache.w = w; frameRectCache.h = h; frameRectCache.left = left; frameRectCache.top = top;
+}
+// 手机端手势预览状态：单指平移 / 双指捏合期间不改 viewBox，只累积 CSS transform 并 rAF 合帧写入 #board；
+// 抬手时把累计位移与倍率一次性提交回 boardView 并清除 transform（抬手后矢量清晰、点击坐标零偏移）
+const gesturePreview = {
+  active: false, raf: 0, timer: 0, tx: 0, ty: 0, s: 1,
+  z0: 1, cx0: 0, cy0: 0, w0: 0, h0: 0, scale0: 1, cx: 0, cy: 0, fw: 0, fh: 0,
+};
 let spaceHeld = false;           // 空格按下：空格 + 左键拖拽平移
 let suppressBoardClickUntil = 0; // 平移结束后抑制一次 click，避免松手时误接线 / 误选
 let suppressBoardCtxUntil = 0;   // 右键拖拽平移结束后抑制一次 contextmenu，避免误删导线
@@ -321,7 +341,7 @@ function computeBoardBase() {
   let vw = cw, vh = ch;
   // 桌面端与手机端都按画布帧实际宽高比「包含」内容区，手机端竖屏不再保留内容区自身比例，避免上下大片留白
   if (isMobileBoardLayout() || !isNarrowBoardLayout()) {
-    const fw = canvasFrame.clientWidth, fh = canvasFrame.clientHeight;
+    const fw = frameRectCache.w || canvasFrame.clientWidth, fh = frameRectCache.h || canvasFrame.clientHeight;
     if (fw > 0 && fh > 0) {
       const ar = fw / fh;
       if (cw / ch < ar) vw = ch * ar; else vh = cw / ar;
@@ -345,12 +365,12 @@ function clampBoardCenter() {
   boardView.cx = clamp(boardView.cx, x0, x1);
   boardView.cy = clamp(boardView.cy, y0, y1);
 }
-function updateZoomLabel() {
+function updateZoomLabel(z = boardView.z) {
   const [zmin, zmax] = zoomLimits();
-  const pct = Math.round(boardView.z * 100);
+  const pct = Math.round(z * 100);
   if (zoomLabel) zoomLabel.textContent = pct + '%';
-  if (btnZoomOut) btnZoomOut.disabled = boardView.z <= zmin + 0.001;
-  if (btnZoomIn) btnZoomIn.disabled = boardView.z >= zmax - 0.001;
+  if (btnZoomOut) btnZoomOut.disabled = z <= zmin + 0.001;
+  if (btnZoomIn) btnZoomIn.disabled = z >= zmax - 0.001;
 }
 function renderBoardView() {
   if (!BOARD) return;
@@ -367,7 +387,7 @@ function renderBoardView() {
 function setMobileWorkView() {
   const c = boardContentRect();
   const W = c.x1 - c.x0, H = c.y1 - c.y0;
-  const fw = canvasFrame.clientWidth;
+  const fw = frameRectCache.w || canvasFrame.clientWidth;
   const baseScale = fw > 0 && boardBase.w > 0 ? fw / boardBase.w : 0;
   const z = baseScale > 0 ? clamp(MOBILE_WORK_SCALE / baseScale, MOBILE_ZOOM_MIN, MOBILE_ZOOM_MAX) : MOBILE_ZOOM_MIN;
   boardView.z = z;
@@ -380,8 +400,9 @@ function setMobileWorkView() {
 // 按变化前的 boardScale 反推 z，保持取景中心与屏幕绝对缩放不漂移。
 function syncBoardView(reset = false, opts = {}) {
   if (!BOARD) return;
+  refreshFrameMetrics();
   const mobile = isMobileBoardLayout();
-  const fw = canvasFrame.clientWidth;
+  const fw = frameRectCache.w;
   // 旋转 / 地址栏显隐时画布帧已先改变尺寸，实时 CTM 不再代表旋转前的屏幕倍率；
   // 这里用上一次渲染时记录的绝对倍率反推 z，保证取景中心与屏幕倍率不漂移
   const prevScale = opts.preserveScale && lastRenderedScale > 0 ? lastRenderedScale : (boardViewReady && fw > 0 ? boardScale() : 0);
@@ -415,10 +436,17 @@ function clientToBoard(clientX, clientY) {
     return { x: pt.x, y: pt.y };
   } catch (err) { return null; }
 }
+// 画布屏幕绝对倍率（CSS px / 画板单位）：用缓存帧宽 ÷ 当前 viewBox 宽度纯算，
+// 避免在 renderBoardView() 里同步调用 getScreenCTM() 触发布局；缓存缺失时回退上次渲染倍率
 function boardScale() {
-  const ctm = boardEl.getScreenCTM ? boardEl.getScreenCTM() : null;
-  const s = ctm && ctm.a ? ctm.a : 1;
-  return s > 0 ? s : 1;
+  const fw = frameRectCache.w;
+  const z = boardView.z > 0 ? boardView.z : 1;
+  const vw = boardBase.w / z;
+  if (fw > 0 && vw > 0) {
+    const s = fw / vw;
+    if (Number.isFinite(s) && s > 0) return s;
+  }
+  return lastRenderedScale > 0 ? lastRenderedScale : 1;
 }
 // 以视口内某客户端点为中心缩放：缩放前后该点下的画板坐标保持不变
 function zoomBoardAt(factor, clientX, clientY) {
@@ -448,6 +476,106 @@ function panBoardByPx(dx, dy) {
   boardView.cx -= dx / s;
   boardView.cy -= dy / s;
   renderBoardView();
+}
+
+/* ---------------- 手机端手势 GPU 预览（rAF 合帧 + transform） ---------------- */
+function cancelGesturePreviewFrame() {
+  const gp = gesturePreview;
+  if (gp.raf) {
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(gp.raf);
+    else clearTimeout(gp.raf);
+    gp.raf = 0;
+  }
+  if (gp.timer) { clearTimeout(gp.timer); gp.timer = 0; }
+}
+function beginGesturePreview() {
+  if (!BOARD || gesturePreview.active) return;
+  refreshFrameMetrics();
+  cancelGesturePreviewFrame();
+  const gp = gesturePreview;
+  gp.fw = frameRectCache.w; gp.fh = frameRectCache.h;
+  gp.z0 = boardView.z; gp.cx0 = boardView.cx; gp.cy0 = boardView.cy;
+  gp.w0 = boardBase.w / boardView.z; gp.h0 = boardBase.h / boardView.z;
+  gp.scale0 = gp.fw > 0 && gp.w0 > 0 ? gp.fw / gp.w0 : boardScale();
+  gp.cx = gp.fw / 2; gp.cy = gp.fh / 2;
+  gp.tx = 0; gp.ty = 0; gp.s = 1;
+  gp.active = true;
+  if (canvasFrame) canvasFrame.classList.add('is-gesturing');
+  if (boardEl) boardEl.style.willChange = 'transform';
+}
+function applyGesturePreviewFrame() {
+  const gp = gesturePreview;
+  if (!gp.active || !boardEl) return;
+  boardEl.style.transform = 'translate3d(' + gp.tx.toFixed(2) + 'px,' + gp.ty.toFixed(2) + 'px,0) scale(' + gp.s.toFixed(4) + ')';
+  updateZoomLabel(gp.z0 * gp.s);
+}
+function flushGesturePreviewFrame() {
+  const gp = gesturePreview;
+  if (gp.raf) {
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(gp.raf);
+    gp.raf = 0;
+  }
+  if (gp.timer) { clearTimeout(gp.timer); gp.timer = 0; }
+  applyGesturePreviewFrame();
+}
+function scheduleGesturePreviewFrame() {
+  const gp = gesturePreview;
+  if (gp.raf || gp.timer) return; // 同一帧内多次 pointermove 合并为一次 transform 写入
+  const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+  gp.raf = raf(flushGesturePreviewFrame);
+  // 兜底：后台标签页 / 隐藏 iframe 中 rAF 被节流时，用 16ms 定时器刷出最后一帧，避免预览停在旧位置
+  gp.timer = setTimeout(flushGesturePreviewFrame, 16);
+}
+function previewPanByPx(dx, dy) {
+  if (!BOARD) return;
+  if (!gesturePreview.active) beginGesturePreview();
+  if (!gesturePreview.active) return;
+  gesturePreview.tx += dx;
+  gesturePreview.ty += dy;
+  scheduleGesturePreviewFrame();
+}
+function previewZoomAt(factor, clientX, clientY) {
+  if (!BOARD) return;
+  if (!gesturePreview.active) beginGesturePreview();
+  if (!gesturePreview.active) return;
+  const gp = gesturePreview;
+  const [zmin, zmax] = zoomLimits();
+  const zCur = gp.z0 * gp.s;
+  const z1 = clamp(zCur * factor, zmin, zmax);
+  if (Math.abs(z1 - zCur) < 1e-6) return;
+  const f = z1 / zCur;
+  // 以双指中点（相对画布帧中心）为锚：当前预览变换 T(q)=s*q+t 先绕锚点缩放 f
+  const ax = clientX - frameRectCache.left - gp.cx;
+  const ay = clientY - frameRectCache.top - gp.cy;
+  gp.tx = f * gp.tx + (1 - f) * ax;
+  gp.ty = f * gp.ty + (1 - f) * ay;
+  gp.s = z1 / gp.z0;
+  scheduleGesturePreviewFrame();
+}
+// 抬手 / 取消时：把预览累计的位移与倍率一次性提交回 boardView，清除 transform 后只渲染一次 viewBox
+function commitGesturePreview() {
+  cancelGesturePreviewFrame();
+  if (!gesturePreview.active) return false;
+  const gp = gesturePreview;
+  gp.active = false;
+  const [zmin, zmax] = zoomLimits();
+  const z1 = clamp(gp.z0 * gp.s, zmin, zmax);
+  const sEff = gp.z0 > 0 ? z1 / gp.z0 : 1;
+  const scale1 = gp.scale0 * sEff;
+  if (scale1 > 0) {
+    boardView.z = z1;
+    // 推导：预览把画板帧局部点 q 变为 q' = s*q + t；提交后 viewBox 视图中心 cx1 满足
+    // 同一画板点的屏幕位置不变 → cx1 = cx0 - tx / (scale0 * sEff)，cy1 同理
+    boardView.cx = gp.cx0 - gp.tx / scale1;
+    boardView.cy = gp.cy0 - gp.ty / scale1;
+  }
+  if (boardEl) {
+    boardEl.style.transform = '';
+    boardEl.style.willChange = '';
+  }
+  if (canvasFrame) canvasFrame.classList.remove('is-gesturing');
+  renderBoardView();
+  return true;
 }
 function onBoardWheel(e) {
   if (refView.open || !modal.hidden) return;
@@ -536,16 +664,16 @@ function sanitizeStoredWires(raw, usedIds, seenPairs, T) {
   return out;
 }
 
-function hydrateState() {
+function hydrateState(rawArg) {
   let parsed = null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = rawArg !== undefined ? rawArg : localStorage.getItem(STORAGE_KEY);
     if (raw) parsed = JSON.parse(raw);
   } catch (err) {
     console.warn('[electrician-sim] 读取本地状态失败，使用默认状态。', err);
     parsed = null;
   }
-  if (!parsed || typeof parsed !== 'object' || Number(parsed.version) !== 1) return;
+  if (!parsed || typeof parsed !== 'object' || Number(parsed.version) !== 1) return false;
 
   const taskIds = new Set(TASKS.map(t => t.id));
   state.mode = parsed.mode === 'exam' ? 'exam' : 'learning';
@@ -594,6 +722,7 @@ function hydrateState() {
     examSessions.set(t.id, restored || createExamSession());
   }
   bindExamSession();
+  return true;
 }
 
 // 把各科进行中 / 已交卷的考场会话序列化为可持久化的纯数据（未开始的会话不写入）
@@ -606,24 +735,140 @@ function serializeExamSessions(now = Date.now()) {
   return out;
 }
 
-function saveState() {
-  try {
-    const payload = {
-      version: 1,
-      mode: state.mode,
-      taskId: state.taskId,
-      wireColor: state.selectedColor,
-      showRef: state.showRef,
-      sideCollapsed: state.sideCollapsed,
-      wiresByTask: state.wiresByTask,
-      examWiresByTask: state.examWiresByTask,
-      examSessions: serializeExamSessions(),
-      nextId: wireSeq,
+function statePayload() {
+  return {
+    version: 1,
+    mode: state.mode,
+    taskId: state.taskId,
+    wireColor: state.selectedColor,
+    showRef: state.showRef,
+    sideCollapsed: state.sideCollapsed,
+    wiresByTask: state.wiresByTask,
+    examWiresByTask: state.examWiresByTask,
+    examSessions: serializeExamSessions(),
+    nextId: wireSeq,
+  };
+}
+
+// 清空所有「模式 + 科目」的撤销/重做栈（跨标签页同步 / 重置默认状态时使用）
+function clearAllHistory() {
+  for (const list of undoStacks.values()) list.length = 0;
+  for (const list of redoStacks.values()) list.length = 0;
+}
+
+// 恢复出厂默认状态（本地状态缺失或非法时使用；不写入 localStorage，由下一次真实操作持久化）
+function resetStateToDefaults() {
+  state.mode = 'learning';
+  state.taskId = 'k31-04';
+  state.selectedColor = 'L1';
+  state.showRef = false;
+  state.sideCollapsed = false;
+  state.wiresByTask = Object.fromEntries(TASKS.map(t => [t.id, []]));
+  state.examWiresByTask = Object.fromEntries(TASKS.map(t => [t.id, []]));
+  for (const t of TASKS) examSessions.set(t.id, createExamSession());
+  wireSeq = 1;
+  clearAllHistory();
+  bindExamSession();
+}
+
+// 用于比较「实质状态是否变化」的稳定键：忽略 remainingSec（按 now 现算的易变字段），
+// 只保留会话的持久字段，避免两个标签页因 remainingSec 秒级变化互相回写形成 storage 事件回环
+function stableStateKey(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const sessions = {};
+  const examSessionsObj = payload.examSessions && typeof payload.examSessions === 'object' ? payload.examSessions : {};
+  for (const t of TASKS) {
+    const s = examSessionsObj[t.id];
+    if (!s) continue;
+    sessions[t.id] = {
+      durationSec: s.durationSec, startedAt: s.startedAt, deadlineAt: s.deadlineAt,
+      checksUsed: s.checksUsed, submitted: s.submitted, submittedAt: s.submittedAt, submitReason: s.submitReason,
     };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  }
+  return JSON.stringify({
+    version: payload.version, mode: payload.mode, taskId: payload.taskId, wireColor: payload.wireColor,
+    showRef: payload.showRef, sideCollapsed: payload.sideCollapsed,
+    wiresByTask: payload.wiresByTask, examWiresByTask: payload.examWiresByTask,
+    examSessions: sessions, nextId: payload.nextId,
+  });
+}
+
+function saveState() {
+  if (suppressSave) return;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(statePayload()));
   } catch (err) {
     console.warn('[electrician-sim] 保存本地状态失败。', err);
   }
+}
+
+// 仅当实质状态确实变化（如过期会话自动交卷、被篡改的 deadlineAt 被钳制）时写回本地存储
+function persistStateIfChanged() {
+  try {
+    const next = statePayload();
+    let stored = null;
+    try { stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (err) { stored = null; }
+    if (stableStateKey(next) === stableStateKey(stored)) return false;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    return true;
+  } catch (err) {
+    console.warn('[electrician-sim] 同步写入本地状态失败。', err);
+    return false;
+  }
+}
+
+// 跨标签页同步：同源其他标签页写入学习模式状态 / 变更考场会话（交卷、重开、作废、切科等）时，
+// 本页按事件携带的 newValue 重建全部状态；若本页原本处于考场态而新状态已非考场（或已交卷），
+// 会立即解除考场接线、清空其撤销栈并重新渲染/锁定，避免「一边考试、一边在另一标签页看诊断」。
+function syncFromExternalState(raw) {
+  if (suppressSave) return;
+  const prevMode = state.mode;
+  const prevSession = examSessions.get(state.taskId);
+  const wasExam = prevMode === 'exam' && !!(prevSession && prevSession.active);
+  suppressSave = true;
+  let hydrated = false;
+  try {
+    closeMobileTransient();
+    cancelMobileTouch('storage');
+    endBoardPan();
+    closeModal(false);
+    closeRefLightbox(false);
+    clearToasts();
+    activePointerButton = null;
+    clearAllHistory();
+    hydrated = hydrateState(raw === undefined || raw === null ? '' : String(raw));
+    if (!hydrated) resetStateToDefaults();
+    // 运行时瞬时状态全部作废
+    state.pendingTerminal = null;
+    state.hoverTerminal = null;
+    state.selectedWireId = null;
+    state.checkResult = null;
+    state.checkExpanded = false;
+    state.overvoltage = false;
+    resetDevices();
+    hideTooltipOnly();
+    applyLayout();
+    applySidebarState();
+    buildStaticSvg(); // 内部 syncBoardView(true) 重建基准视口
+    updateTaskTabsState();
+    const timing = beginTimingForMode();
+    recomputeRoutes();
+    runSimulation({ quiet: true });
+    if (timing === 'expired') submitExam('timeout'); // 其他标签页写入了已过截止时间的会话：本页立即自动交卷锁定
+    renderAllDynamic();
+  } finally {
+    suppressSave = false;
+  }
+  if (hydrated) persistStateIfChanged();
+  const modeChanged = state.mode !== prevMode;
+  if (wasExam || modeChanged) toast('检测到其他标签页写入，已同步最新状态', 'info', 2800);
+}
+
+function onWindowStorage(e) {
+  if (!e) return;
+  if (e.key !== null && e.key !== STORAGE_KEY) return;
+  if (e.storageArea && e.storageArea !== localStorage) return;
+  syncFromExternalState(e.newValue);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1185,6 +1430,9 @@ function renderModeUI() {
   // 考场禁用导入：按钮置灰，文件选择与 applyImport 入口另有防护
   btnImport.disabled = exam;
   btnImport.title = exam ? '考场模式已禁用导入接线' : '从 JSON 导入接线';
+  // 考场禁用导出：按钮置灰（桌面与手机「更多」菜单复用同一节点），导出入口 exportWires 另有拦截
+  btnExport.disabled = exam;
+  btnExport.title = exam ? '考场模式已禁用导出接线' : '把当前科目接线导出为 JSON 文件';
   btnAuto.title = exam ? '考场模式已禁用一键自动接好' : '一键按标准参考接线接好并合闸演示';
   btnRef.title = exam ? '考场模式已禁用参考接线' : '在学习模式显示/隐藏半透明虚线参考接线';
   btnRef.setAttribute('aria-pressed', !exam && state.showRef ? 'true' : 'false');
@@ -2034,6 +2282,8 @@ function requestAutoWire() {
 /* 导入 / 导出                                                         */
 /* ------------------------------------------------------------------ */
 function exportWires() {
+  // 考场模式（进行中或已交卷）一律禁止导出：导出可把当前接线带出考场，属于作弊绕过路径
+  if (isExam()) { toast('考场模式已禁用导出接线', 'warn', 2800); return false; }
   const task = currentTask();
   const payload = {
     app: 'electrician-sim',
@@ -2405,30 +2655,47 @@ function setMode(mode) {
   applyMode(mode);
 }
 
-// 考场 → 学习的确认框：取消则原样保持考场会话；确认则由 voidExamAndGoLearning() 作废本场
+// 考场 → 学习的确认框：取消则原样保持所有考场会话；确认则由 voidExamAndGoLearning() 作废全部科目
 function openVoidExamConfirm() {
-  const n = currentWires().length;
-  const submitted = !!(examSession && examSession.submitted);
+  let sessionCount = 0, submittedCount = 0, totalWires = 0, summaryParts = [];
+  for (const t of TASKS) {
+    const s = examSessions.get(t.id);
+    const wires = state.examWiresByTask[t.id] || [];
+    totalWires += wires.length;
+    if (s && s.active) {
+      sessionCount++;
+      if (s.submitted) submittedCount++;
+      if (wires.length) summaryParts.push(t.badge + ' ' + wires.length + ' 根');
+    }
+  }
+  const currentN = currentWires().length;
   openConfirm({
-    title: '作废本场考试并切回学习模式？',
-    body: '<p>【' + esc(currentTask().title) + '】的考场会话将<b>立即作废</b>：剩余倒计时、已用检查次数'
-      + (submitted ? '、交卷结果与锁定状态' : '与作答进度') + '全部清除'
-      + (n ? '；本科<b>考场接线 ' + n + ' 根</b>与撤销/重做历史也会被清空' : '') + '。此操作不可恢复。</p>'
-      + '<p>切回学习模式后如需再考，须重新开始一场新的限时考试。学习模式原有的接线保存在独立桶中，不受影响。</p>',
-    confirmLabel: '作废并切回学习',
+    title: '作废所有科目的考场会话并切回学习模式？',
+    body: '<p>切回学习模式将<b>作废所有科目的未结束考场会话并清空考场接线</b>：共 ' + sessionCount + ' 个科目的考场会话立即作废，清空考场接线 ' + totalWires + ' 根，并清除所有考场撤销/重做历史。</p>'
+      + (submittedCount > 0 ? '<p>其中已交卷科目的交卷结果与锁定状态也会一并清除。</p>' : '')
+      + '<p>当前科目【' + esc(currentTask().title) + '】考场接线 ' + currentN + ' 根'
+      + (summaryParts.length ? '（全部科目：' + esc(summaryParts.join('、')) + '）' : '') + '。此操作不可恢复；切回学习模式后如需再考，所有科目都须重新开始新的限时考试。学习模式原有的接线保存在独立桶中，不受影响。</p>',
+    confirmLabel: '全部作废并切回学习',
     danger: true,
     onConfirm: () => voidExamAndGoLearning(),
   });
 }
 
-// 确认作废：结束并移除当前科考场会话（同步删除持久化记录），清空本科考场接线与撤销/重做栈，再切到学习模式
+// 确认作废：一次性结束并移除所有科目的考场会话（同步删除持久化记录），清空全部考场接线桶与考场撤销/重做栈，再切到学习模式
 function voidExamAndGoLearning() {
   if (!isExam()) return;
-  const taskId = state.taskId;
-  endExam(examSession);
-  examSessions.delete(taskId);
-  resetExamBucket(taskId);
-  applyMode('learning');
+  for (const t of TASKS) {
+    const s = examSessions.get(t.id);
+    if (s) endExam(s);
+    examSessions.delete(t.id);
+    state.examWiresByTask[t.id] = [];
+    undoStacks.set(histKey('exam', t.id), []);
+    redoStacks.set(histKey('exam', t.id), []);
+  }
+  state.pendingTerminal = null;
+  state.hoverTerminal = null;
+  state.selectedWireId = null;
+  applyMode('learning'); // applyMode 内 saveState() 将「所有考场会话与考场接线已清空」持久化
 }
 
 function applyMode(mode) {
@@ -2916,18 +3183,22 @@ function renderMobileCtx() {
   }
   mobileCtx.classList.toggle('is-shown', !!(pend || sel));
 }
+// 纯计算端子是否在当前画布帧可视范围内：用缓存帧尺寸/位置 + boardScale() + boardView 推出屏幕坐标，
+// 不再在 renderBoardView → refreshMobileCtxBack 路径上同步调用 getScreenCTM()/getBoundingClientRect()
 function terminalInViewport(id) {
   const t = TERMINALS[id];
-  if (!t) return false;
-  const ctm = boardEl.getScreenCTM ? boardEl.getScreenCTM() : null;
-  if (!ctm) return false;
-  const fr = canvasFrame.getBoundingClientRect();
-  if (!fr.width || !fr.height) return false;
-  const sx = ctm.a * t.x + ctm.c * t.y + ctm.e;
-  const sy = ctm.b * t.x + ctm.d * t.y + ctm.f;
+  if (!t || !BOARD) return false;
+  const fw = frameRectCache.w, fh = frameRectCache.h;
+  if (!fw || !fh) return false;
+  const s = boardScale();
+  const vw = boardBase.w / boardView.z, vh = boardBase.h / boardView.z;
+  const vx = boardView.cx - vw / 2, vy = boardView.cy - vh / 2;
+  const sx = frameRectCache.left + (t.x - vx) * s;
+  const sy = frameRectCache.top + (t.y - vy) * s;
   const pad = 16;
   const insetL = isMobileLandscape() ? 46 : 0, insetR = isMobileLandscape() ? 52 : 0;
-  return sx >= fr.left + insetL + pad && sx <= fr.right - insetR - pad && sy >= fr.top + pad && sy <= fr.bottom - pad;
+  return sx >= frameRectCache.left + insetL + pad && sx <= frameRectCache.left + fw - insetR - pad
+    && sy >= frameRectCache.top + pad && sy <= frameRectCache.top + fh - pad;
 }
 function refreshMobileCtxBack() {
   if (!mCtxBack) return;
@@ -3188,6 +3459,7 @@ function confirmMobileCandidate(id) {
 // 统一复位触控状态（打开抽屉 / 切科 / 切模式 / 跨断点 / 失焦时调用）
 function cancelMobileTouch(reason) {
   cancelLongpress();
+  commitGesturePreview();
   if (mTouch.pressBtnId) releaseMobilePressBtn();
   mTouch.pointers.clear();
   mTouch.mode = 'idle';
@@ -3210,10 +3482,13 @@ function beginMobilePinch() {
   const a = mTouch.pointers.get(ids[0]), b = mTouch.pointers.get(ids[1]);
   mTouch.lastMidX = (a.x + b.x) / 2; mTouch.lastMidY = (a.y + b.y) / 2;
   mTouch.lastDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+  beginGesturePreview(); // 预览期间不改 viewBox，仅用 GPU transform 合帧
 }
 function beginMobilePan(clientX, clientY) {
   mTouch.mode = 'pan';
   mTouch.lastPanX = clientX; mTouch.lastPanY = clientY;
+  // 双指松一指转为单指平移时沿用已有预览变换（不重置、不跳变）
+  if (!gesturePreview.active) beginGesturePreview();
   cancelLongpress();
   hideMobilePress();
   hideCandidates(true);
@@ -3232,6 +3507,7 @@ function endMobileGesture() {
   mTouch.longShown = false;
   mTouch.mode = 'idle';
   canvasFrame.classList.remove('is-panning');
+  commitGesturePreview(); // 抬手提交预览位移/倍率到 viewBox 并清除 transform
 }
 
 function onCanvasTouchDown(e) {
@@ -3309,9 +3585,9 @@ function onCanvasTouchMove(e) {
     const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
     const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
     const dx = midX - mTouch.lastMidX, dy = midY - mTouch.lastMidY;
-    // 先以双指中点为锚缩放，再按中点位移平移（与单指平移方向一致）
-    if (Math.abs(dist / mTouch.lastDist - 1) > 0.0015) zoomBoardAt(dist / mTouch.lastDist, midX, midY);
-    if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) panBoardByPx(dx, dy);
+    // 先以双指中点为锚缩放，再按中点位移平移（与单指平移方向一致）；手势期间只更新 GPU 预览，不改 viewBox
+    if (Math.abs(dist / mTouch.lastDist - 1) > 0.0015) previewZoomAt(dist / mTouch.lastDist, midX, midY);
+    if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) previewPanByPx(dx, dy);
     mTouch.lastMidX = midX; mTouch.lastMidY = midY; mTouch.lastDist = dist;
     suppressBoardClickUntil = performance.now() + 600;
     return;
@@ -3323,7 +3599,7 @@ function onCanvasTouchMove(e) {
   if (mTouch.mode === 'pan') {
     const dx = e.clientX - mTouch.lastPanX, dy = e.clientY - mTouch.lastPanY;
     mTouch.lastPanX = e.clientX; mTouch.lastPanY = e.clientY;
-    if (dx || dy) panBoardByPx(dx, dy);
+    if (dx || dy) previewPanByPx(dx, dy);
     suppressBoardClickUntil = performance.now() + 500;
     return;
   }
@@ -3559,6 +3835,8 @@ function bindEvents() {
   btnClear.addEventListener('click', requestClear);
   btnRef.addEventListener('click', toggleReference);
   btnExport.addEventListener('click', exportWires);
+  // 跨标签页同步：其他标签页写入学习模式状态 / 变更考场会话时刷新或作废本页考场态
+  window.addEventListener('storage', onWindowStorage);
   btnImport.addEventListener('click', () => importFile.click());
   importFile.addEventListener('change', async () => {
     const file = importFile.files && importFile.files[0];
@@ -3778,7 +4056,10 @@ function init() {
 
 // 供无头浏览器自检与调试使用的只读/受控接口（不参与正常交互）
 window.__elecSim = {
-  getState: () => ({
+  getState: () => {
+    // 考场防作弊：未交卷时锁定逐条错误明细，只保留分数与统计，交卷后才解锁供复盘
+    const checkDetailsLocked = isExam() && !examSession.submitted;
+    return {
     mode: state.mode, taskId: state.taskId, selectedColor: state.selectedColor,
     showRef: state.showRef, sideTab: state.sideTab, sideCollapsed: !!state.sideCollapsed,
     refSchematic: (getRefSchematic(state.taskId) || {}).id || null,
@@ -3809,8 +4090,10 @@ window.__elecSim = {
     check: state.checkResult ? {
       score: state.checkResult.result.score, passed: state.checkResult.result.passed,
       topologyScore: state.checkResult.result.topologyScore, colorScore: state.checkResult.result.colorScore,
-      stats: state.checkResult.result.stats, errors: state.checkResult.result.errors.map(e => ({ type: e.type, text: e.text, wireId: e.wireId })),
-      duplicateWires: (state.checkResult.result.duplicateWires || []).map(d => ({ wireId: d.wireId, index: d.index, from: d.from, to: d.to })),
+      stats: state.checkResult.result.stats,
+      errors: checkDetailsLocked ? [] : state.checkResult.result.errors.map(e => ({ type: e.type, text: e.text, wireId: e.wireId })),
+      duplicateWires: checkDetailsLocked ? [] : (state.checkResult.result.duplicateWires || []).map(d => ({ wireId: d.wireId, index: d.index, from: d.from, to: d.to })),
+      detailsLocked: checkDetailsLocked,
       correctColoredRefs: state.checkResult.result.correctColoredRefs, refWireCount: state.checkResult.result.refWireCount,
       summary: state.checkResult.result.summary,
       final: !!(isExam() && examSession.submitted), reason: isExam() ? (examSession.submitReason || '') : '',
@@ -3821,7 +4104,8 @@ window.__elecSim = {
     routeCount: routeMap.size,
     undoDepth: undoStack().length,
     redoDepth: redoStack().length,
-  }),
+    };
+  },
   // 仅用于自动化：通过真实的端子点击逻辑接线、改色、检查
   clickTerminal: (id) => handleTerminalClick(id),
   setColor: (key) => handlePaletteClick(key),
@@ -3838,6 +4122,8 @@ window.__elecSim = {
   examState: () => ({ ...examSnapshot(), readOnly: examLockedNow() }),
   // 仅用于自动化：直接走导入入口（考场模式下应被 applyImport 防护拦截）
   importData: (data) => { applyImport(data); return cloneWires(currentWires()); },
+  // 仅用于自动化：直接走导出入口（考场模式下应被 exportWires 入口拦截并提示）
+  exportData: () => exportWires(),
   // 仅用于自动化：查看各科考场会话（含休眠会话）的持久化字段：checksUsed / deadlineAt / submitted / submitReason / remainingSec
   examSessions: () => Object.fromEntries(TASKS.map(t => {
     const s = getExamSession(t.id);
@@ -3896,7 +4182,7 @@ window.__elecSim = {
     z: boardView.z, cx: boardView.cx, cy: boardView.cy,
     label: zoomLabel ? zoomLabel.textContent : '',
     viewBox: boardEl.getAttribute('viewBox'),
-    base: { x: boardBase.x, y: boardBase.y, w: boardBase.w, h: boardBase.h },
+    base: { x: boardBase.x, y: boardBase.y, w: boardBase.w, h: boardBase.h, x0: boardBase.x0, y0: boardBase.y0, x1: boardBase.x1, y1: boardBase.y1 },
   }),
   clientToBoard: (x, y) => clientToBoard(x, y),
   zoomAt: (factor, clientX, clientY) => zoomBoardAt(factor, clientX, clientY),
@@ -3930,6 +4216,15 @@ window.__elecSim = {
   mobileCandidates: () => (mCandidates && !mCandidates.hidden ? { ids: mCandidates.dataset.ids || '', shown: true } : { ids: '', shown: false }),
   boardScale: () => boardScale(),
   overlayK: () => overlayK(),
+  // 仅用于自动化：读取手势预览态（rAF 合帧的 transform 与累计位移/倍率；抬手后 active=false 且 transform 清空）
+  gesturePreview: () => ({
+    active: gesturePreview.active,
+    gesturing: !!(canvasFrame && canvasFrame.classList.contains('is-gesturing')),
+    tx: gesturePreview.tx, ty: gesturePreview.ty, s: gesturePreview.s,
+    z: gesturePreview.z0 * gesturePreview.s,
+    transform: boardEl ? boardEl.style.transform : '',
+    willChange: boardEl ? boardEl.style.willChange : '',
+  }),
   hitTest: (clientX, clientY) => {
     const cands = mobileTerminalCandsAt(clientX, clientY);
     const wire = mobilePickWireAt(clientX, clientY);

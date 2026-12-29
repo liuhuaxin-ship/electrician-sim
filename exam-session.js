@@ -76,8 +76,15 @@ export function tickExam(session, now = Date.now()) {
   if (!session.active || session.submitted) {
     return { remainingSec: session.remainingSec, expired: false, changed: false };
   }
-  const rem = Math.max(0, Math.ceil((session.deadlineAt - now) / 1000));
-  const changed = rem !== session.remainingSec;
+  // 防篡改：deadlineAt 不得晚于 startedAt + durationSec*1000，remainingSec 不得超过规定时长
+  let clamped = false;
+  if (session.startedAt > 0 && session.durationSec > 0) {
+    const maxDeadline = session.startedAt + session.durationSec * 1000;
+    let dl = Number(session.deadlineAt);
+    if (!Number.isFinite(dl) || dl > maxDeadline) { dl = maxDeadline; session.deadlineAt = dl; clamped = true; }
+  }
+  const rem = Math.min(session.durationSec, Math.max(0, Math.ceil((session.deadlineAt - now) / 1000)));
+  const changed = clamped || rem !== session.remainingSec;
   session.remainingSec = rem;
   return { remainingSec: rem, expired: rem <= 0, changed };
 }
@@ -165,11 +172,13 @@ export function restoreExamSession(saved, { taskId = null, minutes = 30, now = D
   s.active = true;
   s.taskId = taskId;
   s.durationSec = durationSec;
-  s.deadlineAt = deadlineAt;
   const startedRaw = Number(saved.startedAt);
   s.startedAt = Number.isFinite(startedRaw) && startedRaw > 0 && startedRaw <= deadlineAt
     ? startedRaw
     : Math.max(0, deadlineAt - durationSec * 1000);
+  // 防篡改：deadlineAt 超过 startedAt + durationSec*1000 时钳制回规定上限，再用钳制后的值计算剩余时间
+  const maxDeadline = s.startedAt + durationSec * 1000;
+  s.deadlineAt = Math.min(deadlineAt, maxDeadline);
   s.checkLimit = EXAM_CHECK_LIMIT;
   s.checksUsed = toInt(saved.checksUsed, 0, EXAM_CHECK_LIMIT);
   s.submitted = saved.submitted === true;
@@ -180,10 +189,10 @@ export function restoreExamSession(saved, { taskId = null, minutes = 30, now = D
     const remRaw = Number(saved.remainingSec);
     s.remainingSec = Number.isFinite(remRaw) && saved.remainingSec !== null && saved.remainingSec !== ''
       ? toInt(remRaw, 0, durationSec)
-      : Math.max(0, Math.min(durationSec, Math.ceil((deadlineAt - now) / 1000)));
+      : Math.max(0, Math.min(durationSec, Math.ceil((s.deadlineAt - now) / 1000)));
     if (s.submitReason === 'timeout') s.remainingSec = 0;
   } else {
-    s.remainingSec = Math.max(0, Math.min(durationSec, Math.ceil((deadlineAt - now) / 1000)));
+    s.remainingSec = Math.max(0, Math.min(durationSec, Math.ceil((s.deadlineAt - now) / 1000)));
   }
   return s;
 }

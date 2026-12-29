@@ -742,6 +742,7 @@
       }
       if (!mBlank) throw new Error('找不到可用于平移的空白画布点');
       const mView0 = mApi.boardView();
+      const mScale0 = mApi.boardScale();
       mFire('pointerdown', mBlank.x, mBlank.y, 11, 1);
       await sleep(20);
       let mModeDuring = '';
@@ -751,21 +752,29 @@
         if (i === 3) mModeDuring = mApi.touchState().mode;
       }
       const mView1 = mApi.boardView();
+      const mPreview1 = mApi.gesturePreview();
       const mPanState = mApi.touchState();
       mFire('pointerup', mBlank.x - 54, mBlank.y - 42, 11, 0);
       await sleep(70);
       const mView2 = mApi.boardView();
-      const mPanDx = mView1.cx - mView0.cx, mPanDy = mView1.cy - mView0.cy;
-      check('手机端：单指在空白画布拖动进入平移并移动画布，抬起后复位',
-        mModeDuring === 'pan' && mPanState.mode === 'pan' && mPanState.pointers === 1 && (Math.abs(mPanDx) > 1 || Math.abs(mPanDy) > 1) &&
-        Math.abs(mView2.cx - mView1.cx) < 0.01 && Math.abs(mView2.cy - mView1.cy) < 0.01 && mApi.touchState().mode === 'idle' && mApi.touchState().pointers === 0 && mState().pendingTerminal == null,
-        JSON.stringify({ blank: mBlank, modeAt3: mModeDuring, panState: mPanState, v0: { cx: mView0.cx, cy: mView0.cy }, v1: { cx: mView1.cx, cy: mView1.cy }, v2: { cx: mView2.cx, cy: mView2.cy }, touch: mApi.touchState() }));
+      const mPreview2 = mApi.gesturePreview();
+      const mCxWant = mView0.cx - mPreview1.tx / mScale0, mCyWant = mView0.cy - mPreview1.ty / mScale0;
+      check('手机端：单指拖动期间 rAF 合帧更新 GPU transform（不改 viewBox），抬手一次性提交平移并清除 transform',
+        mModeDuring === 'pan' && mPanState.mode === 'pan' && mPanState.pointers === 1 &&
+        mPreview1.active === true && mPreview1.gesturing === true && /translate3d\(-?\d/.test(mPreview1.transform) && /scale\(/.test(mPreview1.transform) &&
+        Math.abs(mPreview1.tx) > 1 && Math.abs(mPreview1.ty) > 1 &&
+        mView1.viewBox === mView0.viewBox && Math.abs(mView1.cx - mView0.cx) < 0.001 && Math.abs(mView1.cy - mView0.cy) < 0.001 &&
+        mPreview2.active === false && mPreview2.gesturing === false && mPreview2.transform === '' &&
+        Math.abs(mView2.cx - mCxWant) < 0.05 && Math.abs(mView2.cy - mCyWant) < 0.05 && Math.abs(mView2.z - mView0.z) < 0.001 && mView2.viewBox !== mView0.viewBox &&
+        mApi.touchState().mode === 'idle' && mApi.touchState().pointers === 0 && mState().pendingTerminal == null,
+        JSON.stringify({ blank: mBlank, modeAt3: mModeDuring, panState: mPanState, scale0: mScale0, preview1: mPreview1, preview2: mPreview2, v0: { cx: mView0.cx, cy: mView0.cy, vb: mView0.viewBox }, v1: { cx: mView1.cx, cy: mView1.cy, vb: mView1.viewBox }, v2: { cx: mView2.cx, cy: mView2.cy, vb: mView2.viewBox }, want: { cx: mCxWant, cy: mCyWant }, touch: mApi.touchState() }));
 
       const mF1a = { x: mBlank.x, y: mBlank.y };
       const mF2a = { x: Math.min(mFr.right - 30, mBlank.x + 64), y: Math.min(mFr.bottom - 30, mBlank.y + 26) };
       const mF1b = { x: Math.max(mFr.left + 12, mF1a.x - 34), y: Math.max(mFr.top + 12, mF1a.y - 14) };
       const mF2b = { x: Math.min(mFr.right - 12, mF2a.x + 46), y: Math.min(mFr.bottom - 12, mF2a.y + 18) };
       const mViewP0 = mApi.boardView();
+      const mScaleP0 = mApi.boardScale();
       mFire('pointerdown', mF1a.x, mF1a.y, 11, 1);
       await sleep(25);
       const mBefore2 = mApi.touchState();
@@ -778,22 +787,65 @@
         mFire('pointermove', a.x, a.y, 11, 1); await sleep(16);
         mFire('pointermove', b.x, b.y, 12, 1); await sleep(16);
       }
+      await sleep(40); // 等最后一帧 rAF 写入 transform
       const mViewP1 = mApi.boardView();
+      const mPreviewP1 = mApi.gesturePreview();
       const mPinchMid = mApi.touchState();
       mFire('pointerup', mF1b.x, mF1b.y, 11, 0);
       await sleep(30);
-      const mAfterOne = { touch: mApi.touchState(), z: mApi.boardView().z };
+      const mAfterOne = { touch: mApi.touchState(), z: mApi.boardView().z, preview: mApi.gesturePreview() };
       mFire('pointerup', mF2b.x, mF2b.y, 12, 0);
       await sleep(70);
-      const mPinchEnd = { touch: mApi.touchState(), z: mApi.boardView().z };
-      check('手机端：双指捏合进入缩放（两指分开画布放大），抬手后手势完全复位',
+      const mViewPEnd = mApi.boardView();
+      const mPreviewPEnd = mApi.gesturePreview();
+      const mPinchEnd = { touch: mApi.touchState(), z: mViewPEnd.z };
+      const pS = mViewP0.z > 0 ? mPreviewP1.z / mViewP0.z : 1;
+      const pScale1 = mScaleP0 * pS;
+      const pCxWant = mViewP0.cx - mPreviewP1.tx / pScale1, pCyWant = mViewP0.cy - mPreviewP1.ty / pScale1;
+      // 手机端提交后把取景中心钳制在内容区 [x0,x1]×[y0,y1] 内：期望值同样按内容区钳制后再比对
+      const pCxCl = Math.max(mViewP0.base.x0, Math.min(mViewP0.base.x1, pCxWant));
+      const pCyCl = Math.max(mViewP0.base.y0, Math.min(mViewP0.base.y1, pCyWant));
+      check('手机端：双指捏合期间 rAF 合帧更新 GPU transform 放大预览（不改 viewBox），抬手一次性提交倍率与平移并清除 transform',
         mBefore2.mode === 'tap' && mBefore2.pointers === 1 && mPinch0.mode === 'pinch' && mPinch0.pointers === 2 &&
-        mViewP1.z > mViewP0.z + 0.05 && mPinchMid.mode === 'pinch' && mPinchMid.pointers === 2 &&
-        mAfterOne.touch.mode === 'pan' && mAfterOne.touch.pointers === 1 &&
-        mPinchEnd.touch.mode === 'idle' && mPinchEnd.touch.pointers === 0 && Math.abs(mPinchEnd.z - mViewP1.z) < 0.01 &&
+        mPreviewP1.active === true && mPreviewP1.gesturing === true && /scale\(/.test(mPreviewP1.transform) &&
+        mPreviewP1.z > mViewP0.z + 0.05 && Math.abs(mPreviewP1.s - pS) < 0.001 &&
+        mViewP1.viewBox === mViewP0.viewBox && Math.abs(mViewP1.z - mViewP0.z) < 0.001 && mPinchMid.mode === 'pinch' && mPinchMid.pointers === 2 &&
+        mAfterOne.touch.mode === 'pan' && mAfterOne.touch.pointers === 1 && Math.abs(mAfterOne.z - mViewP0.z) < 0.001 && mAfterOne.preview.active === true && mAfterOne.preview.gesturing === true &&
+        mPreviewPEnd.active === false && mPreviewPEnd.gesturing === false && mPreviewPEnd.transform === '' &&
+        mPinchEnd.touch.mode === 'idle' && mPinchEnd.touch.pointers === 0 && Math.abs(mPinchEnd.z - mPreviewP1.z) < 0.01 &&
+        Math.abs(mViewPEnd.cx - pCxCl) < 0.05 && Math.abs(mViewPEnd.cy - pCyCl) < 0.05 && mViewPEnd.viewBox !== mViewP0.viewBox &&
         // 新规格：学习→考场使用独立接线桶——此前的 1 根学习接线留在学习桶，考场从 0 根开始
         mState().pendingTerminal == null && mState().wires.length === 0 && mState().examWireCounts['k31-04'] === 0 && mState().learningWireCounts['k31-04'] === 1,
-        JSON.stringify({ before2: mBefore2, pinch0: mPinch0, z0: mViewP0.z, z1: mViewP1.z, mid: mPinchMid, afterOne: mAfterOne, end: mPinchEnd, pending: mState().pendingTerminal, wires: mState().wires.length, ec: mState().examWireCounts, lc: mState().learningWireCounts }));
+        JSON.stringify({ before2: mBefore2, pinch0: mPinch0, z0: mViewP0.z, scale0: mScaleP0, vP1: { z: mViewP1.z, vb: mViewP1.viewBox }, previewP1: mPreviewP1, mid: mPinchMid, afterOne: mAfterOne, previewEnd: mPreviewPEnd, end: mPinchEnd, endView: { cx: mViewPEnd.cx, cy: mViewPEnd.cy, vb: mViewPEnd.viewBox }, want: { cx: pCxWant, cy: pCyWant, cxCl: pCxCl, cyCl: pCyCl, base: mViewP0.base }, pending: mState().pendingTerminal, wires: mState().wires.length, ec: mState().examWireCounts, lc: mState().learningWireCounts }));
+
+      // ⑥ 手机端 GPU 降载：SVG filter / 毛玻璃关闭，手势期间暂停动画并启用合成层
+      const mCss = mW.getComputedStyle.bind(mW);
+      const mGlowHost = mD.createElement('div'); mGlowHost.className = 'wire';
+      mGlowHost.innerHTML = '<svg width="10" height="10"><line class="wire-glow" x1="0" y1="0" x2="10" y2="10"></line></svg>';
+      mD.body.appendChild(mGlowHost);
+      const mGlowFilter = mCss(mGlowHost.querySelector('.wire-glow')).filter;
+      mGlowHost.remove();
+      const mTopShell = mD.querySelector('.top-shell');
+      const mCompLayer = mD.getElementById('layer-components');
+      const mFrameEl = mD.getElementById('canvas-frame');
+      const mBoardEl = mD.getElementById('board');
+      const mTopBf = mTopShell ? mCss(mTopShell).backdropFilter : 'missing';
+      const mCompFilter = mCompLayer ? mCss(mCompLayer).filter : 'missing';
+      const mRing = mD.createElement('div'); mRing.className = 'pending-ring'; mFrameEl.appendChild(mRing);
+      const mPlayBefore = mCss(mRing).animationPlayState;
+      const mWillBefore = mCss(mBoardEl).willChange;
+      mFrameEl.classList.add('is-gesturing');
+      const mPlayDuring = mCss(mRing).animationPlayState;
+      const mWillDuring = mCss(mBoardEl).willChange;
+      mFrameEl.classList.remove('is-gesturing');
+      const mPlayAfter = mCss(mRing).animationPlayState;
+      const mWillAfter = mCss(mBoardEl).willChange;
+      mRing.remove();
+      check('手机端 GPU 降载：导线发光 filter 与器件 filter 关闭、顶栏 backdrop-filter 关闭；手势期间暂停脉冲环动画并给 #board 加 will-change，抬手恢复',
+        mGlowFilter === 'none' && mCompFilter === 'none' && (mTopBf === 'none' || mTopBf === '') &&
+        mWillBefore === 'auto' && /transform/.test(mWillDuring) && mWillAfter === 'auto' &&
+        mPlayBefore === 'running' && mPlayDuring === 'paused' && mPlayAfter === 'running',
+        JSON.stringify({ glowFilter: mGlowFilter, compFilter: mCompFilter, topBf: mTopBf, will: [mWillBefore, mWillDuring, mWillAfter], play: [mPlayBefore, mPlayDuring, mPlayAfter] }));
     }
   } catch (err) {
     results.push({ name: '手机端专项异常', pass: false, detail: (err && err.stack ? err.stack : String(err)) });
