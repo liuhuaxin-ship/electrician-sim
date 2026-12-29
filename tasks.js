@@ -66,6 +66,7 @@ const k3104 = makeTask({
   subtitle: '三相异步电动机 · QF1 + FU1/FU2 + TA1–TA3 + A1–A3 + KM1 + FR',
   difficulty: '进阶',
   duration: '约 20–30 分钟',
+  examMinutes: 30,
   summary: '主回路：三相电源经 QF1 断路器、FU1 三相熔断器、KM1 主触点、TA1–TA3 电流互感器一次侧、FR 热继电器接到电动机 M；控制回路从 QF1 出线侧取 L1、L2 两相 380V，经 FU2、FR 95-96、停止按钮 SB2、启动按钮 SB1 与 KM1 13NO-14NO 自锁控制线圈；TA 二次侧分别经电流表 A1–A3 闭合成回路。',
   steps: [
     '先接控制回路（先控制、后主回路）：QF1:T1 → FU2:1、QF1:T2 → FU2:3 取 L1/L2 两相电；FU2:2 → FR:95 → FR:96 → SB2:1；SB2:2 → SB1:3，并从 SB1:3 分支到 KM1:13；SB1:4 → KM1:A1，KM1:14 → KM1:A1，KM1:A2 → FU2:4。',
@@ -140,6 +141,7 @@ const k3103 = makeTask({
   subtitle: '三相异步电动机 · QF1 + FU1/FU2 + KM1 + FR + SB1 启动 / SB2 点动 / SB3 停止',
   difficulty: '进阶',
   duration: '约 20–30 分钟',
+  examMinutes: 30,
   summary: '主回路：三相电源经 QF1 断路器、FU1 三相熔断器、KM1 主触点、FR 热继电器接到电动机 M。控制回路从 QF1 出线侧取 L1、L2 两相 380V，经 FU2、FR 95-96、停止按钮 SB3，再到启动按钮 SB1 与 KM1 13NO-14NO 自锁支路；点动按钮 SB2 为复合按钮，其常闭 1-2 串在自锁支路中，常开 3-4 与 SB1 并联——按住 SB2 时 KM1 吸合、松开即停。',
   steps: [
     '先接控制回路：QF1:T1 → FU2:1（L1）、QF1:T2 → FU2:3（L2）取两相 380V；FU2:2 → FR:95，FR:96 → SB3:1，SB3:2 → SB2:1。',
@@ -217,6 +219,7 @@ const k3105 = makeTask({
   subtitle: '三相异步电动机 · QF1 + FU1/FU2 + KM1/KM2 接触器互锁正反转（出线换相）+ FR',
   difficulty: '进阶',
   duration: '约 25–35 分钟',
+  examMinutes: 35,
   summary: '主回路：三相电源经 QF1、FU1 后同时送到 KM1 与 KM2 的进线端（相序相同，均为 L1/L2/L3）；两只接触器的出线端换相——KM1:T1/T2/T3 与 KM2:T3/T2/T1 分别并接到 FR:L1/L2/L3，KM1 吸合时电机正转，KM2 吸合时 L1、L3 两相对调、电机反转；FR:T1/T2/T3 → M:U/V/W。控制回路从 QF1 出线侧取 L1/L2 两相 380V，经 FU2、FR 95-96、停止按钮 SB3 后分成左右两条对称支路：启动按钮（常开）与接触器常开自锁触点并联，再串入对方接触器的常闭触点 21NC-22NC 实现电气互锁。SB1、SB2 只用常开触点，不接常闭。',
   steps: [
     '主回路电源：PWR 的 L1/L2/L3 → QF1:L1/L2/L3；QF1:Tk → FU1 进线 1/3/5。',
@@ -310,6 +313,7 @@ const k3101 = makeTask({
   subtitle: '单相三线进线 · QF1 总开关 + SPD 电涌保护 + 零排 N / 地排 PE + 分路 QF2–QF5',
   difficulty: '基础',
   duration: '约 12–20 分钟',
+  examMinutes: 20,
   summary: '单相三线电源（L、N、PE）接入配电箱：相线 L 经 2P 总开关 QF1 后送到 L 出线母线，再分别接到电涌保护器 SPD 的 L 端以及分路开关 QF2（厨卫插座 2P）、QF3（房间插座 2P）、QF4（照明 1，1P）、QF5（照明 2，1P）的 L 端；零线 N 经 QF1 的 N 极出线接到零排 N，再由零排分接 SPD:N、QF2:N、QF3:N；保护线 PE 从电源直接接地排 PE，SPD 的 PE 端也接地排。QF2、QF3 的出线在本题中不接负载。',
   steps: [
     '进线：PWR:L → QF1:L，PWR:N → QF1:N，PWR:PE → PE:PE（保护线不进开关，直接接地排）。',
@@ -369,6 +373,7 @@ const k3102 = makeTask({
   subtitle: '单相三线进线 · KWH 电能表 + QF1 总开关 + QF2 漏保插座 XS + QF3 照明（S3 单控灯管 / S1–S2 双控灯泡）',
   difficulty: '进阶',
   duration: '约 20–30 分钟',
+  examMinutes: 30,
   summary: '电源 L 经单相电能表 KWH 的电流线圈 1-2 接到 QF1:L，N 经电压线圈 3-4 接到 QF1:N；QF1 出线分两路——QF2（2P 漏电保护器）给三孔插座 XS 供 L、N，XS 的 PE 端直接接电源 PWR:PE；QF3（2P）给照明支路供 L、N：相线 QF3:T1 接单控开关 S3 → 镇流器 BALLAST:L，再经两根锡焊线连到日光灯管 TUBE；同时 QF3:T1 → 双控开关 S1:COM，S1 与 S2 之间用两根联络线连接，S2:COM → 灯泡 EL；零线 QF3:T2 分别接镇流器 BALLAST:N 与灯泡 LAMP:N。',
   steps: [
     '电能表与总开关：PWR:L → KWH:1，KWH:2 → QF1:L；PWR:N → KWH:3，KWH:4 → QF1:N。',

@@ -5,6 +5,11 @@ import { Router, pointsToPath, midpointOfPolyline } from './router.js';
 import { createDefaultDevices, simulate, MAX_ITER } from './sim-engine.js';
 import { TASKS, getTask, referenceWires, checkWiring, expectedColorKey } from './tasks.js';
 import { getRefSchematic } from './ref-schematics.js';
+import {
+  createExamSession, startExam, endExam, tickExam, examElapsed, examLocked as examSessionLocked,
+  examCheckState, useExamCheck, submitExamSession, examUrgency,
+  EXAM_CHECK_LIMIT, EXAM_WARN_SECONDS, EXAM_DANGER_SECONDS,
+} from './exam-session.js';
 
 /* ------------------------------------------------------------------ */
 /* 基础常量与 DOM                                                      */
@@ -29,6 +34,8 @@ const modeHint = $('mode-hint');
 const taskTabs = $('task-tabs');
 const palette = $('color-palette');
 const btnCheck = $('btn-check');
+const btnSubmit = $('btn-submit');
+const btnRetake = $('btn-retake');
 const btnAuto = $('btn-auto');
 const btnUndo = $('btn-undo');
 const btnRedo = $('btn-redo');
@@ -55,6 +62,7 @@ const statusColor = $('status-color');
 const statusPending = $('status-pending');
 const statusCount = $('status-count');
 const timerEl = $('timer');
+const timerChip = $('timer-chip');
 const canvasFrame = $('canvas-frame');
 const tooltip = $('tooltip');
 const faultBanner = $('fault-banner');
@@ -112,6 +120,8 @@ const mSlots = {
   moreExport: $('m-slot-more-export'),
   moreImport: $('m-slot-more-import'),
   moreRedo: $('m-slot-more-redo'),
+  moreSubmit: $('m-slot-more-submit'),
+  moreRetake: $('m-slot-more-retake'),
 };
 
 /* ------------------------------------------------------------------ */
@@ -135,7 +145,11 @@ const state = {
   hoverTerminal: null,
   checkResult: null,             // { result, elapsed, at }
   checkExpanded: false,
+  overvoltage: false,            // 运行时：220V 负载当前是否处于过压烧毁态（不持久化）
 };
+
+// 考场会话（运行时，不持久化；纯逻辑状态机见 exam-session.js）
+const examSession = createExamSession();
 
 const deviceEls = { breakers: {}, kms: {}, relay: null, buttons: {}, meters: {}, motor: null };
 const undoStacks = new Map(TASKS.map(t => [t.id, []]));
@@ -193,6 +207,21 @@ function formatTime(sec) {
   return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
 }
 function isExam() { return state.mode === 'exam'; }
+// 考场规则实现：已交卷 → 画布与器件锁定；每场「检查接线」次数上限 = EXAM_CHECK_LIMIT
+function examLockedNow() { return examSessionLocked(examSession); }
+function examMinutesOf(task) {
+  const m = Number(task && task.examMinutes);
+  return Number.isFinite(m) && m > 0 ? m : 30;
+}
+function examLockedToast() {
+  if (toastStack.querySelector('.toast[data-toast-msg^="已交卷"]')) return;
+  toast('已交卷：画布与器件已锁定；如需重做请点「重新开始」', 'warn', 2600);
+}
+function blockIfExamLocked() {
+  if (!examLockedNow()) return false;
+  examLockedToast();
+  return true;
+}
 // 当前科目布局：applyLayout 把下列全局变量指向 currentTask().layout（所有渲染/布线/仿真都读这些变量）
 let BOARD = null, TERMINAL_LIST = [], TERMINALS = {}, OBSTACLES = [], COMPONENT_BY_ID = {};
 function currentLayout() { return currentTask().layout; }
@@ -602,7 +631,20 @@ function runSimulation(options = {}) {
     state.fault = null;
     for (const kmId of ['KM1', 'KM2']) if (state.devices[kmId] && sim.devices && sim.devices[kmId]) state.devices[kmId].energized = !!sim.devices[kmId].energized;
   }
+  updateOvervoltageState(sim, quiet);
   renderAllDynamic();
+}
+
+// 220V 负载过压烧毁（> 额定 220V，如 L-L 380V）：记录当前状态；
+// 考场模式只在「刚出现」时给一条不泄露端子的现象级提示，并由 renderFaultBanner 常驻显示中性横幅
+function updateOvervoltageState(sim, quiet) {
+  const next = !!(sim && !sim.shortCircuit && (sim.warnings || []).some(w => w && w.type === 'overvoltage'));
+  const fresh = next && !state.overvoltage;
+  state.overvoltage = next;
+  if (fresh && isExam() && !quiet) {
+    clearToasts();
+    toast('检测到过压烧毁异常，请排查电源接线', 'warn', 3600);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -671,21 +713,27 @@ function renderDevices() {
   });
   // 负载状态：灯泡 EL / 灯管 TUBE / 镇流器 BALLAST / 插座 XS / 电涌保护器 SPD
   const loads = sim && sim.loads;
+  const setLoadAttrs = (el, st, onKey) => {
+    if (!el) return;
+    el.dataset[onKey] = st && st[onKey] ? 'true' : 'false';
+    // 过压烧毁：运行标志为 false，另加 data-burned 供渲染层置熄灭/焦黑异常态
+    if (st && st.burned) el.dataset.burned = 'true'; else delete el.dataset.burned;
+  };
   if (loads) {
-    const lampEl = layerComponents.querySelector('.lamp[data-comp="LAMP"]');
-    if (lampEl) lampEl.dataset.lit = loads.lamp && loads.lamp.lit ? 'true' : 'false';
-    const tubeEl = layerComponents.querySelector('.tube[data-comp="TUBE"]');
-    if (tubeEl) tubeEl.dataset.lit = loads.tube && loads.tube.lit ? 'true' : 'false';
-    const ballastEl = layerComponents.querySelector('.ballast[data-comp="BALLAST"]');
-    if (ballastEl) ballastEl.dataset.live = loads.ballast && loads.ballast.live ? 'true' : 'false';
+    setLoadAttrs(layerComponents.querySelector('.lamp[data-comp="LAMP"]'), loads.lamp, 'lit');
+    setLoadAttrs(layerComponents.querySelector('.tube[data-comp="TUBE"]'), loads.tube, 'lit');
+    setLoadAttrs(layerComponents.querySelector('.ballast[data-comp="BALLAST"]'), loads.ballast, 'live');
     const socketEl = layerComponents.querySelector('.socket[data-comp="XS"]');
-    if (socketEl) {
-      socketEl.dataset.live = loads.socket && loads.socket.live ? 'true' : 'false';
-      socketEl.dataset.peOk = loads.socket && loads.socket.peOk ? 'true' : 'false';
-    }
-    const spdEl = layerComponents.querySelector('.spd[data-comp="SPD"]');
-    if (spdEl) spdEl.dataset.live = loads.spd && loads.spd.live ? 'true' : 'false';
+    setLoadAttrs(socketEl, loads.socket, 'live');
+    if (socketEl) socketEl.dataset.peOk = loads.socket && loads.socket.peOk ? 'true' : 'false';
+    setLoadAttrs(layerComponents.querySelector('.spd[data-comp="SPD"]'), loads.spd, 'live');
   }
+  // 指示灯 HL1 / HL2（K31-03 / K31-04 / K31-05）：过压烧毁时同样熄灭并标 data-burned
+  layerComponents.querySelectorAll('.lamp[data-hl]').forEach(el => {
+    const id = el.dataset.hl;
+    const st = sim && sim.lights && sim.lights[id];
+    setLoadAttrs(el, st, 'lit');
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -861,12 +909,21 @@ function renderOverlay() {
 }
 
 function renderFaultBanner() {
+  if (!state.fault && isExam() && state.overvoltage) {
+    // 考场模式过压烧毁：只给现象级中性提示，不泄露具体负载端子
+    faultBanner.hidden = false;
+    faultBanner.classList.add('is-warn');
+    faultBanner.innerHTML = '<span class="fb-icon">!</span><span><strong>过压烧毁</strong>：检测到过压烧毁异常，请排查电源接线。</span>';
+    return;
+  }
   if (!state.fault) {
     faultBanner.hidden = true;
+    faultBanner.classList.remove('is-warn');
     faultBanner.innerHTML = '';
     return;
   }
   faultBanner.hidden = false;
+  faultBanner.classList.remove('is-warn');
   if (isExam()) {
     faultBanner.innerHTML = state.fault.trip
       ? '<span class="fb-icon">!</span><span><strong>短路跳闸</strong>：保护断路器已跳闸并弹回 OFF，请排查短接线后重新合闸。</span>'
@@ -1032,18 +1089,41 @@ function renderModeUI() {
   modeSwitch.querySelectorAll('.mode-btn').forEach(btn => {
     btn.setAttribute('aria-pressed', btn.dataset.mode === state.mode ? 'true' : 'false');
   });
-  if (isExam()) {
-    modeHint.innerHTML = '<strong>考场模式</strong> · 说明与诊断已关闭，仅保留机械反馈';
-    modeHint.title = '考场模式：悬停说明、带电高亮与实时诊断已关闭，仅保留器件机械反馈；检查结果默认折叠';
+  const exam = isExam();
+  const submitted = exam && examSession.submitted;
+  // data-exam-state：off（学习或未开始）| active（考试进行中）| submitted（已交卷锁定），供 CSS 与自检使用
+  appEl.dataset.examState = !exam ? 'off' : (examSession.submitted ? 'submitted' : (examSession.active ? 'active' : 'off'));
+  if (exam) {
+    if (submitted) {
+      modeHint.innerHTML = '<strong>考场模式</strong> · 已交卷 · 画布与器件已锁定';
+      modeHint.title = '已交卷：画布与器件只读，错误端子明细已解锁供复盘；点「重新开始」可重开一场';
+    } else {
+      modeHint.innerHTML = '<strong>考场模式</strong> · 限时 ' + formatTime(examSession.durationSec) + ' · 检查 ' + EXAM_CHECK_LIMIT + ' 次 · 交卷后锁定';
+      modeHint.title = '考场模式：倒计时归零自动交卷；说明、带电高亮与实时诊断已关闭；「检查接线」每场 ' + EXAM_CHECK_LIMIT + ' 次，仅显示分数与扣分项统计；交卷后锁定画布并解锁错误明细';
+    }
   } else {
     modeHint.innerHTML = '<strong>学习模式</strong> · 悬停看端子说明 · 带电发光 · 实时诊断';
     modeHint.title = '学习模式：悬停端子看说明、带电导线发光、诊断具体到端子与线色';
   }
-  btnAuto.disabled = isExam();
-  btnRef.disabled = isExam();
-  btnAuto.title = isExam() ? '考场模式已禁用一键自动接好' : '一键按标准参考接线接好并合闸演示';
-  btnRef.title = isExam() ? '考场模式已禁用参考接线' : '在学习模式显示/隐藏半透明虚线参考接线';
-  btnRef.setAttribute('aria-pressed', !isExam() && state.showRef ? 'true' : 'false');
+  btnAuto.disabled = exam;
+  btnRef.disabled = exam;
+  btnAuto.title = exam ? '考场模式已禁用一键自动接好' : '一键按标准参考接线接好并合闸演示';
+  btnRef.title = exam ? '考场模式已禁用参考接线' : '在学习模式显示/隐藏半透明虚线参考接线';
+  btnRef.setAttribute('aria-pressed', !exam && state.showRef ? 'true' : 'false');
+  // 考场专用按钮：交卷（进行中显示）/ 重新开始（交卷后显示）；显隐由 CSS 按 data-mode / data-exam-state 控制
+  if (btnCheck) {
+    btnCheck.classList.toggle('is-exam-locked', !!(exam && (submitted || !examCheckState(examSession).allowed)));
+    const checkState = exam ? examCheckState(examSession) : { allowed: true, reason: '' };
+    if (exam && !submitted && checkState.reason === 'exhausted') btnCheck.title = '本场「检查接线」机会已用完，请直接交卷查看结果与明细';
+    else if (submitted) btnCheck.title = '已交卷，不可再次检查';
+    else btnCheck.title = exam ? '考场模式每场仅可检查 ' + EXAM_CHECK_LIMIT + ' 次，仅显示分数与扣分项统计' : '检查接线：核对拓扑与线色并给出得分';
+  }
+  if (btnSubmit) {
+    btnSubmit.disabled = !exam || submitted || !examSession.active;
+    btnSubmit.title = '交卷：锁定画布与器件，并解锁错误明细供复盘';
+  }
+  if (btnRetake) btnRetake.title = '重新开始：保留当前接线，重置倒计时与检查次数并解锁画布';
+  updateTimerDisplay();
 }
 
 function legendChips() {
@@ -1058,13 +1138,17 @@ function legendChips() {
 function renderTaskPanel() {
   const t = currentTask();
   if (isExam()) {
+    const submitted = examSession.submitted;
+    const leftChecks = Math.max(0, examSession.checkLimit - examSession.checksUsed);
     panelTask.innerHTML =
-      '<div class="panel-badge-row"><span class="badge badge-amber">考场模式</span><span class="badge badge-blue">' + esc(t.badge) + '</span><span class="badge badge-gray">' + esc(t.difficulty) + '</span><span class="badge badge-gray">' + esc(t.duration) + '</span></div>'
+      '<div class="panel-badge-row"><span class="badge badge-amber">考场模式</span><span class="badge badge-blue">' + esc(t.badge) + '</span><span class="badge badge-gray">' + esc(t.difficulty) + '</span><span class="badge badge-gray">限时 ' + examMinutesOf(t) + ' 分钟</span></div>'
       + '<h2 class="panel-title">' + esc(t.title) + '</h2>'
       + '<p class="panel-sub">' + esc(t.summary) + '</p>'
-      + '<div class="exam-note"><strong>考场模式要求</strong>仅显示题目要求。端子悬停说明、带电高亮、实时诊断与参考接线均已关闭；短路时只保留机械跳闸与简短提示；「检查接线」只给出分数与扣分项统计，具体错误端子明细在检查前锁定、检查后需手动点「查看明细」才展开，检查后一旦改动接线立即重新锁定。</div>'
+      + '<div class="exam-note"><strong>考场规则</strong>仅显示题目要求：端子悬停说明、带电高亮、实时诊断与参考接线均已关闭；短路时只保留机械跳闸与简短提示；过压等异常只给现象级提示，不指出具体端子。'
+      + '本场限时 ' + examMinutesOf(t) + ' 分钟，倒计时归零自动交卷。「检查接线」每场仅 ' + EXAM_CHECK_LIMIT + ' 次，只给出分数与扣分项统计，交卷前不显示错误端子明细。'
+      + '交卷后画布与器件立即锁定、不可再接线或操作器件，错误端子明细同时解锁供复盘；如需重做请点「重新开始」（保留当前接线，倒计时与检查次数重置）。</div>'
       + '<div class="section-title teal">可用操作</div>'
-      + '<div class="info-card"><strong>接线：</strong>选线色 → 点击起点端子 → 点击终点端子。<br><strong>器件：</strong>' + esc(t.controls) + '<br><strong>检查：</strong>完成接线后点击右上角「检查接线」。</div>';
+      + '<div class="info-card"><strong>接线：</strong>选线色 → 点击起点端子 → 点击终点端子。<br><strong>器件：</strong>' + esc(t.controls) + '<br><strong>检查：</strong>完成接线后点击「检查接线」（本场剩余 ' + (submitted ? 0 : leftChecks) + ' 次）。<br><strong>交卷：</strong>' + (submitted ? '已交卷，画布与器件已锁定；可在「检查结果」查看明细复盘，或点「重新开始」重考。' : '点击顶部「交卷」锁定并解锁明细；倒计时归零会自动交卷。') + '</div>';
     return;
   }
   panelTask.innerHTML =
@@ -1201,6 +1285,11 @@ function renderCheckPanel() {
   const cr = state.checkResult;
   if (!cr) {
     if (state.checkExpanded) state.checkExpanded = false;
+    if (isExam()) {
+      const left = Math.max(0, examSession.checkLimit - examSession.checksUsed);
+      panelCheck.innerHTML = '<div class="check-empty"><span class="big-ico">☑</span>尚未检查。考场模式每场仅可「检查接线」' + EXAM_CHECK_LIMIT + ' 次（剩余 ' + left + ' 次），只显示分数与扣分项统计；错误端子明细在交卷后解锁供复盘。</div>';
+      return;
+    }
     panelCheck.innerHTML = '<div class="check-empty"><span class="big-ico">☑</span>尚未检查。完成接线后点击顶部「检查接线」，系统会同时核对拓扑与线色规范。</div>';
     return;
   }
@@ -1223,12 +1312,22 @@ function renderCheckPanel() {
     + '<div class="subscore-row"><span class="subscore ' + (r.topologyCorrect ? 'good' : 'bad') + '">拓扑 ' + r.topologyScore + '/80</span><span class="subscore ' + (r.colorCorrect ? 'good' : 'bad') + '">线色 ' + r.colorScore + '/20</span><span class="subscore">导线 ' + r.wireCount + ' 根</span></div>'
     + '</div></div>';
   if (isExam()) {
-    // 考场模式：具体错误端子/参考连接明细默认锁定，只有本次检查且未改动接线时才允许手动展开
+    // 考场模式：交卷前一律不显示错误端子明细（无明细按钮、无错误列表）；
+    // 交卷（手动或超时自动）后自动解锁，可自由收起/展开供复盘
     const fresh = cr.wireSig === wiresSignature(currentWires());
-    const canExpand = !!state.checkExpanded && fresh;
-    html += '<div class="check-actions"><button type="button" class="btn btn-ghost" data-check-toggle="1" aria-expanded="' + (canExpand ? 'true' : 'false') + '">' + (canExpand ? '收起明细' : '查看明细') + '</button>'
-      + '<span class="check-lock-hint">' + (fresh ? '明细已锁定：请先自行对照题目排查；确实需要时再点「查看明细」展开具体端子。' : '检查后接线已改动，明细已重新锁定；请重新「检查接线」后再查看。') + '</span></div>';
-    if (canExpand) html += errorListHtml(r);
+    if (examSession.submitted) {
+      const canExpand = !!state.checkExpanded;
+      html += '<div class="check-actions"><span class="badge badge-teal">已交卷</span><button type="button" class="btn btn-ghost" data-check-toggle="1" aria-expanded="' + (canExpand ? 'true' : 'false') + '">' + (canExpand ? '收起明细' : '查看明细') + '</button>'
+        + '<span class="check-lock-hint">已交卷' + (examSession.submitReason === 'timeout' ? '（超时自动交卷）' : '') + '：错误端子明细已解锁，可展开逐一复盘。</span></div>';
+      if (canExpand) html += errorListHtml(r);
+    } else {
+      const left = Math.max(0, examSession.checkLimit - examSession.checksUsed);
+      html += '<div class="check-actions"><span class="badge badge-amber">明细已锁定</span><span class="check-lock-hint">'
+        + (fresh
+          ? '交卷前不显示错误端子明细；本场检查机会剩余 ' + left + '/' + examSession.checkLimit + ' 次，交卷后自动解锁明细供复盘。'
+          : '检查后接线已改动，以上统计已过期；交卷时会按最终接线重新评分并解锁明细。')
+        + '</span></div>';
+    }
   } else {
     html += errorListHtml(r);
   }
@@ -1648,6 +1747,7 @@ function afterWiresChanged() {
 }
 
 function commitWires(nextWires, opts = {}) {
+  if (examLockedNow()) return; // 已交卷：任何接线改动一律拦截
   const id = state.taskId;
   if (opts.history !== false) {
     const stack = undoStacks.get(id);
@@ -1661,6 +1761,7 @@ function commitWires(nextWires, opts = {}) {
 }
 
 function undo() {
+  if (blockIfExamLocked()) return;
   const stack = undoStacks.get(state.taskId);
   if (!stack.length) { toast('没有可撤销的操作', 'info', 1600); return; }
   const redo = redoStacks.get(state.taskId);
@@ -1672,6 +1773,7 @@ function undo() {
 }
 
 function redo() {
+  if (blockIfExamLocked()) return;
   const stack = redoStacks.get(state.taskId);
   if (!stack.length) { toast('没有可重做的操作', 'info', 1600); return; }
   const undoStack = undoStacks.get(state.taskId);
@@ -1703,6 +1805,7 @@ function clearSelection() {
 }
 
 function deleteWire(id, opts = {}) {
+  if (blockIfExamLocked()) return;
   const wires = currentWires();
   const idx = wires.findIndex(w => w.id === id);
   if (idx < 0) return;
@@ -1732,6 +1835,7 @@ function deleteWire(id, opts = {}) {
 
 function handleTerminalClick(id) {
   if (!TERMINALS[id]) return;
+  if (blockIfExamLocked()) return;
   if (!state.pendingTerminal) {
     state.pendingTerminal = id;
     state.selectedWireId = null;
@@ -1761,6 +1865,7 @@ function handleTerminalClick(id) {
 
 function handlePaletteClick(key) {
   if (!WIRE_COLOR_BY_KEY[key]) return;
+  if (blockIfExamLocked()) return;
   const sel = currentWires().find(w => w.id === state.selectedWireId);
   if (sel) {
     if (sel.color === key) {
@@ -1787,6 +1892,7 @@ function handlePaletteClick(key) {
 /* 清空、参考接线、自动接好                                            */
 /* ------------------------------------------------------------------ */
 function requestClear() {
+  if (blockIfExamLocked()) return;
   const n = currentWires().length;
   if (!n) { toast('当前科目还没有导线', 'info', 1600); return; }
   const task = currentTask();
@@ -1818,6 +1924,7 @@ function toggleReference() {
 }
 
 function requestAutoWire() {
+  if (blockIfExamLocked()) return;
   if (isExam()) { toast('考场模式已禁用一键自动接好', 'warn'); return; }
   const task = currentTask();
   const refs = referenceWires(task);
@@ -1908,6 +2015,7 @@ function validateImport(data) {
 }
 
 function applyImport(data) {
+  if (examLockedNow()) return; // 已交卷：禁止用导入替换接线
   const task = getTask(data.taskId);
   if (task.id !== state.taskId) switchTask(task.id);
   const wires = data.wires.map(w => ({ id: newWireId(), from: w.from, to: w.to, color: w.color }));
@@ -1923,6 +2031,7 @@ function applyImport(data) {
 
 async function handleImportFile(file) {
   if (!file) return;
+  if (blockIfExamLocked()) return;
   let text;
   try { text = await file.text(); }
   catch (err) { toast('导入失败：无法读取文件，现有接线未改动。', 'error', 3600); return; }
@@ -1953,8 +2062,23 @@ async function handleImportFile(file) {
 /* 检查接线                                                            */
 /* ------------------------------------------------------------------ */
 function runCheck() {
+  if (examLockedNow()) { examLockedToast(); return; }
+  let examChecked = false;
+  if (isExam()) {
+    // 考场模式：每场仅 EXAM_CHECK_LIMIT 次检查机会；用完后只提示、不消耗，也不显示明细
+    const st = examCheckState(examSession);
+    if (!st.allowed) {
+      if (st.reason === 'exhausted') toast('本场「检查接线」机会已用完（每场 ' + EXAM_CHECK_LIMIT + ' 次）：请继续自行排查接线，然后直接「交卷」查看最终评分与错误明细', 'warn', 3600);
+      else if (st.reason === 'submitted') examLockedToast();
+      return;
+    }
+    useExamCheck(examSession);
+    examChecked = true;
+  }
   const result = checkWiring(state.taskId, currentWires());
-  state.checkResult = { result, elapsed: timerSeconds, at: Date.now(), wireSig: wiresSignature(currentWires()) };
+  const elapsed = isExam() ? examElapsed(examSession) : timerSeconds;
+  state.checkResult = { result, elapsed, at: Date.now(), wireSig: wiresSignature(currentWires()) };
+  // 考场交卷前绝不自动展开错误明细；交卷后由 submitExam 解锁
   state.checkExpanded = !isExam();
   state.sideTab = 'check';
   state.pendingTerminal = null;
@@ -1962,7 +2086,10 @@ function runCheck() {
   hideTooltipOnly();
   renderAllDynamic();
   if (result.passed) toast('检查通过：' + result.score + ' 分，拓扑与线色全部正确', 'success', 3400);
-  else toast('检查未通过：' + result.score + ' 分，请查看「检查结果」', 'warn', 3200);
+  else if (examChecked) {
+    const left = Math.max(0, examSession.checkLimit - examSession.checksUsed);
+    toast('检查未通过：' + result.score + ' 分（本场检查机会剩余 ' + left + '/' + examSession.checkLimit + ' 次；错误端子明细将在交卷后解锁，先查看「检查结果」中的扣分项统计）', 'warn', 4200);
+  } else toast('检查未通过：' + result.score + ' 分，请查看「检查结果」', 'warn', 3200);
   // 手机端：抽屉默认收起，检查后自动展开并切到「检查结果」，分数立刻可见
   if (isMobileBoardLayout()) openMobileSheet('check');
 }
@@ -1979,17 +2106,122 @@ function resetTimer() {
   updateTimerDisplay();
 }
 
+// 顶部计时器：学习模式正计时（00:00 起）；考场模式按科目规定时长倒计时（≤5 分钟预警、≤1 分钟危险、交卷后冻结）
 function updateTimerDisplay() {
-  timerEl.textContent = formatTime(timerSeconds);
+  const exam = isExam();
+  const active = !!(exam && examSession.active);
+  const text = exam ? formatTime(examSession.remainingSec || 0) : formatTime(timerSeconds);
+  timerEl.textContent = text;
+  if (!timerChip) return;
+  const urgency = active ? examUrgency(examSession) : 'idle';
+  const submitted = !!(exam && examSession.submitted);
+  timerChip.classList.toggle('is-exam', active);
+  timerChip.classList.toggle('is-warn', urgency === 'warn');
+  timerChip.classList.toggle('is-danger', urgency === 'danger');
+  timerChip.classList.toggle('is-submitted', submitted);
+  let label, title;
+  if (exam && submitted) {
+    label = '已交卷，剩余时间 ' + text;
+    title = examSession.submitReason === 'timeout' ? '考试时间到，已自动交卷' : '已交卷';
+  } else if (active) {
+    label = '考场剩余时间 ' + text + (urgency === 'warn' ? '，不足 5 分钟' : urgency === 'danger' ? '，不足 1 分钟' : '');
+    title = '考场倒计时：本场限时 ' + formatTime(examSession.durationSec) + '，归零自动交卷';
+  } else {
+    label = '练习用时 ' + text;
+    title = '本科目练习用时';
+  }
+  timerChip.title = title;
+  timerChip.setAttribute('aria-label', label);
+}
+
+function tickTimer() {
+  if (isExam()) {
+    if (!examSession.active || examSession.submitted) return; // 已交卷：倒计时冻结
+    const t = tickExam(examSession, Date.now());
+    if (t.expired) { submitExam('timeout'); return; }
+    if (t.changed) updateTimerDisplay();
+    return;
+  }
+  timerSeconds += 1;
+  updateTimerDisplay();
 }
 
 function startTimer() {
   if (timerHandle) clearInterval(timerHandle);
-  timerHandle = setInterval(() => { timerSeconds += 1; updateTimerDisplay(); }, 1000);
+  timerHandle = setInterval(tickTimer, 1000);
+}
+
+// 页面加载 / 切科目 / 切模式时按当前模式重置计时：学习模式正计时清零；考场模式开启新一场倒计时
+function beginTimingForMode() {
+  timerSeconds = 0;
+  if (isExam()) startExam(examSession, { taskId: state.taskId, minutes: examMinutesOf(currentTask()), now: Date.now() });
+  else endExam(examSession);
+  updateTimerDisplay();
+}
+
+// 交卷（手动或倒计时归零自动）：锁定画布与器件、冻结倒计时、按当前接线给出最终评分并解锁错误明细供复盘
+function submitExam(reason = 'manual') {
+  if (!isExam() || !examSession.active || examSession.submitted) return false;
+  // 释放仍处于按下状态的按钮（不改接线的机械复位，避免交卷后卡在按下态）
+  let hadPressed = false;
+  for (const id of Object.keys(state.devices)) {
+    const dv = state.devices[id];
+    if (dv && dv.pressed) { dv.pressed = false; dv.opening = false; hadPressed = true; }
+  }
+  activePointerButton = null;
+  state.pendingTerminal = null;
+  state.hoverTerminal = null;
+  hideTooltipOnly();
+  cancelMobileTouch('submit');
+  submitExamSession(examSession, { now: Date.now(), reason });
+  // 交卷即评分：已有未过期的检查结果直接沿用，否则按最终接线重新核对（不消耗检查次数）
+  const fresh = !!(state.checkResult && state.checkResult.wireSig === wiresSignature(currentWires()));
+  if (!fresh) {
+    const result = checkWiring(state.taskId, currentWires());
+    state.checkResult = { result, elapsed: examElapsed(examSession), at: Date.now(), wireSig: wiresSignature(currentWires()) };
+  } else {
+    state.checkResult.elapsed = examElapsed(examSession);
+  }
+  state.checkExpanded = true; // 交卷后解锁错误端子明细
+  state.sideTab = 'check';
+  if (hadPressed) runSimulation({ quiet: true });
+  renderAllDynamic();
+  updateTimerDisplay();
+  if (isMobileBoardLayout()) openMobileSheet('check');
+  toast(
+    reason === 'timeout'
+      ? '考试时间到，已自动交卷：画布与器件已锁定，错误明细已解锁供复盘'
+      : '已交卷：画布与器件已锁定，错误明细已解锁供复盘',
+    reason === 'timeout' ? 'warn' : 'success', 3800
+  );
+  return true;
+}
+
+// 重新开始 / 重考：保留当前接线，只复位考试会话（倒计时、检查次数、锁定、器件状态）并解锁
+function retakeExam() {
+  if (!isExam()) return false;
+  clearToasts();
+  closeMobileTransient();
+  state.pendingTerminal = null;
+  state.hoverTerminal = null;
+  state.selectedWireId = null;
+  state.checkResult = null;
+  state.checkExpanded = false;
+  if (state.sideTab !== 'ref') state.sideTab = 'task';
+  activePointerButton = null;
+  hideTooltipOnly();
+  resetDevices();
+  startExam(examSession, { taskId: state.taskId, minutes: examMinutesOf(currentTask()), now: Date.now() });
+  runSimulation({ quiet: true });
+  updateTimerDisplay();
+  saveState();
+  toast('已重新开始：保留当前接线，倒计时与检查次数已重置，画布与器件已解锁', 'info', 3200);
+  return true;
 }
 
 function switchTask(id) {
   if (!TASKS.some(t => t.id === id) || id === state.taskId) return;
+  if (examLockedNow()) { toast('已交卷，不能切换科目；请先点「重新开始」重开一场', 'warn', 2800); return; }
   clearToasts();
   closeMobileTransient();
   state.taskId = id;
@@ -2005,7 +2237,7 @@ function switchTask(id) {
   applyLayout();
   refreshRefLightbox();
   buildStaticSvg();
-  resetTimer();
+  beginTimingForMode(); // 学习模式计时清零；考场（未交卷）切换科目即开启新一场倒计时并重置检查次数
   updateTaskTabsState();
   recomputeRoutes();
   runSimulation({ quiet: true });
@@ -2021,17 +2253,28 @@ function setMode(mode) {
   state.mode = mode;
   state.pendingTerminal = null;
   state.hoverTerminal = null;
+  // 切模式后旧评分/明细不再沿用：避免把学习模式的明细带进考场，或把已交卷的考场结果带进学习模式
+  state.checkResult = null;
+  state.checkExpanded = false;
   if (mode === 'exam') state.showRef = false;
-  state.checkExpanded = mode === 'learning' && !!state.checkResult;
   hideTooltipOnly();
   cancelMobileTouch('mode');
+  activePointerButton = null;
+  // 释放仍按下的按钮（机械复位），避免进入考场后卡在按下态
+  let hadPressed = false;
+  for (const id of Object.keys(state.devices)) {
+    const dv = state.devices[id];
+    if (dv && dv.pressed) { dv.pressed = false; dv.opening = false; hadPressed = true; }
+  }
+  beginTimingForMode(); // 进入考场：按本科目规定时长开启新一场（倒计时归零、检查 0 次、未交卷）；回学习：结束考场会话并清零正计时
   saveState();
+  if (hadPressed) runSimulation({ quiet: true });
   renderAllDynamic();
   toast(
     mode === 'exam'
-      ? '已进入考场模式：悬停说明、带电高亮与实时诊断已关闭，检查明细默认折叠'
+      ? '已进入考场模式：限时 ' + formatTime(examSession.durationSec) + '（归零自动交卷），每场可检查 ' + EXAM_CHECK_LIMIT + ' 次，交卷后锁定画布并解锁明细'
       : '已进入学习模式：悬停说明、带电高亮与实时诊断已开启',
-    'info', 3000
+    'info', 3200
   );
 }
 
@@ -2040,6 +2283,7 @@ function setMode(mode) {
 /* ------------------------------------------------------------------ */
 function toggleQF(id) {
   if (!/^QF\d+$/.test(String(id)) || !state.devices[id] || typeof state.devices[id].closed !== 'boolean') return;
+  if (blockIfExamLocked()) return;
   state.devices[id].closed = !state.devices[id].closed;
   const closed = state.devices[id].closed;
   runSimulation();
@@ -2049,6 +2293,8 @@ function toggleQF(id) {
 function setButtonPressed(id, pressed) {
   const dev = state.devices[id];
   if (!dev || typeof dev.pressed !== 'boolean' || dev.pressed === pressed) return;
+  // 已交卷：禁止再按下按钮；松开（pressed=false）始终放行，避免按住状态卡死
+  if (pressed && blockIfExamLocked()) return;
   const comp = COMPONENT_BY_ID[id];
   const composite = !!(comp && comp.composite);
   if (pressed === false && composite) {
@@ -2067,6 +2313,7 @@ function setButtonPressed(id, pressed) {
 
 function toggleSwitch(id) {
   if (!id || !state.devices[id]) return;
+  if (blockIfExamLocked()) return;
   if (id === 'S3') {
     state.devices.S3.closed = !state.devices.S3.closed;
     runSimulation({ quiet: true });
@@ -2082,6 +2329,7 @@ function toggleSwitch(id) {
 
 function pressFr(action) {
   if (!deviceEls.relay) return;
+  if (blockIfExamLocked()) return;
   deviceEls.relay.dataset.frPress = action;
   if (frPressTimer) clearTimeout(frPressTimer);
   frPressTimer = setTimeout(() => { if (deviceEls.relay) delete deviceEls.relay.dataset.frPress; }, 190);
@@ -2286,6 +2534,8 @@ function mobileTargets(orient) {
     [btnRedo, land ? mSlots.railRedo : mSlots.moreRedo],
     [btnZoomFit, land ? mSlots.railFit : mSlots.ctx],
     [btnCheck, land ? mSlots.railCheck : mSlots.ctx],
+    [btnSubmit, land ? mSlots.moreSubmit : mSlots.ctx],
+    [btnRetake, land ? mSlots.moreRetake : mSlots.ctx],
     [btnAuto, mSlots.moreAuto],
     [btnRef, mSlots.moreRef],
     [btnClear, mSlots.moreClear],
@@ -2347,6 +2597,8 @@ function syncMobileLayout(force = false) {
     try { focused.focus({ preventScroll: true }); } catch (err) { /* ignore */ }
   }
   syncTopShellHeight();
+  // 跨断点后情境条与面板徽章不经过完整 renderAllDynamic，这里补一次同步（修复桌面 resize 进手机竖屏时导线计数不刷新）
+  if (mobile) { renderMobileCtx(); renderMobileBadges(); }
   return { changed, breakpointChanged, prevState, mobile, state: nextState };
 }
 
@@ -3071,9 +3323,9 @@ function onCanvasFrameResize() {
   if (!canvasFrame.clientWidth || !canvasFrame.clientHeight) return;
   const info = syncMobileLayout();
   if (info.breakpointChanged) {
-    // 跨手机断点：进入手机布局回到工作倍率；回桌面 / 平板保持原有逻辑
-    if (info.mobile) syncBoardView(true);
-    else syncBoardView(false);
+    // 跨手机断点：进入手机布局回到工作倍率；离开手机布局（回桌面 / 平板）复位为 100% 适配一屏，
+    // 不再沿用手机端工作倍率（修复非粗指针横屏尺寸残留约 193% 缩放）
+    syncBoardView(true);
   } else if (info.mobile) {
     // 手机端同断点内旋转 / 地址栏显隐：按旋转前绝对倍率反推 z，中心与倍率不漂移
     syncBoardView(false, { preserveScale: true });
@@ -3105,6 +3357,8 @@ function bindEvents() {
     if (btn) handlePaletteClick(btn.dataset.color);
   });
   btnCheck.addEventListener('click', runCheck);
+  if (btnSubmit) btnSubmit.addEventListener('click', () => submitExam('manual'));
+  if (btnRetake) btnRetake.addEventListener('click', retakeExam);
   btnAuto.addEventListener('click', requestAutoWire);
   btnUndo.addEventListener('click', undo);
   btnRedo.addEventListener('click', redo);
@@ -3307,13 +3561,17 @@ function init() {
   // 画布帧尺寸变化（窗口缩放、侧栏收起/展开、跨断点、手机横竖屏旋转、地址栏显隐）后重算基准视口
   if (canvasFrame && typeof ResizeObserver === 'function') new ResizeObserver(onCanvasFrameResize).observe(canvasFrame);
   window.addEventListener('resize', () => {
-    syncMobileLayout();
+    const info = syncMobileLayout();
     syncTopShellHeight();
-    if (BOARD && canvasFrame.clientWidth && canvasFrame.clientHeight && !isMobileBoardLayout()) syncBoardView(false);
+    if (!BOARD || !canvasFrame.clientWidth || !canvasFrame.clientHeight) return;
+    // 跨断点：进入手机布局回到工作倍率，离开手机布局复位为 100% 适配一屏；
+    // 同断点内桌面缩放只重算基准视口（手机端旋转/地址栏显隐由 ResizeObserver 的 preserveScale 处理）
+    if (info.breakpointChanged) syncBoardView(true);
+    else if (!isMobileBoardLayout()) syncBoardView(false);
   });
   bindEvents();
   bindMobileEvents();
-  resetTimer();
+  beginTimingForMode(); // 学习模式正计时清零；若本地状态为考场模式则开启本场倒计时（计时器不持久化）
   startTimer();
   recomputeRoutes();
   runSimulation({ quiet: true });
@@ -3356,8 +3614,16 @@ window.__elecSim = {
       duplicateWires: (state.checkResult.result.duplicateWires || []).map(d => ({ wireId: d.wireId, index: d.index, from: d.from, to: d.to })),
       correctColoredRefs: state.checkResult.result.correctColoredRefs, refWireCount: state.checkResult.result.refWireCount,
       summary: state.checkResult.result.summary,
+      final: !!examSession.submitted, reason: examSession.submitReason || '',
     } : null,
     checkExpanded: state.checkExpanded,
+    overvoltage: !!state.overvoltage,
+    exam: {
+      active: examSession.active, submitted: examSession.submitted, locked: examSessionLocked(examSession),
+      taskId: examSession.taskId, durationSec: examSession.durationSec, remainingSec: examSession.remainingSec,
+      elapsedSec: examElapsed(examSession), checksUsed: examSession.checksUsed, checkLimit: examSession.checkLimit,
+      submitReason: examSession.submitReason, urgency: examUrgency(examSession),
+    },
     routeCount: routeMap.size,
     undoDepth: undoStacks.get(state.taskId).length,
     redoDepth: redoStacks.get(state.taskId).length,
@@ -3373,6 +3639,23 @@ window.__elecSim = {
   switchPos: () => ({ S1: state.devices.S1.pos, S2: state.devices.S2.pos, S3: state.devices.S3.closed }),
   fr: (action) => pressFr(action),
   runCheck,
+  submitExam: (reason) => submitExam(reason || 'manual'),
+  retakeExam: () => retakeExam(),
+  examState: () => ({
+    active: examSession.active, submitted: examSession.submitted, locked: examSessionLocked(examSession),
+    taskId: examSession.taskId, durationSec: examSession.durationSec, remainingSec: examSession.remainingSec,
+    elapsedSec: examElapsed(examSession), checksUsed: examSession.checksUsed, checkLimit: examSession.checkLimit,
+    submitReason: examSession.submitReason, urgency: examUrgency(examSession), readOnly: examLockedNow(),
+  }),
+  // 仅用于自动化：把考场截止时间提前 sec 秒并立即走一次真实计时 tick（验证倒计时归零自动交卷）
+  examAdvanceClock: (sec) => {
+    if (!examSession.active || examSession.submitted) return false;
+    const ms = Math.max(0, Number(sec) || 0) * 1000;
+    examSession.deadlineAt -= ms;
+    examSession.startedAt -= ms;
+    tickTimer();
+    return true;
+  },
   undo, redo,
   task: (id) => switchTask(id),
   mode: (m) => setMode(m),

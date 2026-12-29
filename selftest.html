@@ -9,6 +9,7 @@ import { createDefaultDevices, simulate, resolveCtx, comparePartitions, getPassi
 import { TASKS, getTask, checkWiring, referenceWires, expectedColorKey, expectedColorLabel, assertReferenceClean } from './tasks.js';
 import { getLayout } from './layouts.js';
 import { TERMINALS, TERMINAL_LIST, COMPONENTS, COMPONENT_BY_ID, BOARD, OBSTACLES, WIRE_COLOR_BY_KEY } from './components.js';
+import { createExamSession, startExam, endExam, tickExam, examElapsed, examLocked, examCheckState, useExamCheck, submitExamSession, examUrgency, EXAM_CHECK_LIMIT } from './exam-session.js';
 
 const results = [];
 function check(name, cond, detail = '') { results.push({ name, pass: !!cond, detail: cond ? '' : String(detail) }); }
@@ -683,6 +684,65 @@ try {
     let noThrow = true;
     try { simT(baseDevices(), T.refWires); } catch (e) { noThrow = false; }
     check('上下文-simT 默认带 K31-04 layout：正常仿真不抛错', noThrow, '');
+  }
+
+  /* 8.10) 220V 负载过压烧毁异常态（误接 380V 不再显示正常点亮） */
+  {
+    {
+      // K31-02：把 PWR:N 错当 L2 接入 → 灯泡/镇流器/灯管/插座/SPD 两端均为 L-L 380V
+      const ctx = { ...T2s.layout, sourceKinds: { 'PWR:L': 'L1', 'PWR:N': 'L2', 'PWR:PE': 'PE' } };
+      const s = simulate(mkBase(['QF1', 'QF2', 'QF3']), mkWires(T2s), { layout: ctx, referenceWires: T2s.refWires });
+      check('过压烧毁-K31-02 两相取电 380V L-L：灯泡 EL 不点亮（lit=false、burned=true），灯管/镇流器/插座同为烧毁态（live/lit=false、burned=true）', !s.shortCircuit && s.loads.lamp.lit === false && s.loads.lamp.burned === true && s.loads.lamp.overvoltage === true && s.loads.lamp.voltage === 380 && s.loads.tube.lit === false && s.loads.tube.burned === true && s.loads.ballast.live === false && s.loads.ballast.burned === true && s.loads.socket.live === false && s.loads.socket.burned === true, JSON.stringify(s.loads));
+      check('过压烧毁-K31-02：消息优先给出“过压烧毁”文案（灯泡 EL / 镇流器与日光灯管 / 三孔插座），不再落到“未点亮 / 未得电”误导分支', hasMsg(s, /过压烧毁：灯泡 EL 额定 220V/) && hasMsg(s, /过压烧毁：镇流器与日光灯管/) && hasMsg(s, /过压烧毁：三孔插座 XS/) && !hasMsg(s, /灯泡 EL 未点亮/) && !hasMsg(s, /三孔插座 XS 未得电/) && !hasMsg(s, /日光灯管得电点亮/) && !hasMsg(s, /镇流器与日光灯管得电点亮/), (s.messages || []).map(m => m.slice(0, 24)).join(' | '));
+    }
+    {
+      // 正常 L-N 220V 接线不应被误判为烧毁
+      const s = simulate(mkBase(['QF1', 'QF2', 'QF3']), mkWires(T2s), { layout: T2s.layout, referenceWires: T2s.refWires });
+      check('过压烧毁-K31-02 正常 L-N 220V：灯泡点亮且 burned=false、灯管点亮且 burned=false、插座得电且 burned=false（不误报烧毁）', s.loads.lamp.lit === true && s.loads.lamp.burned === false && s.loads.lamp.overvoltage === false && s.loads.tube.lit === true && s.loads.tube.burned === false && s.loads.ballast.live === true && s.loads.ballast.burned === false && s.loads.socket.live === true && s.loads.socket.burned === false, JSON.stringify(s.loads));
+    }
+  }
+
+  /* 8.11) 考场会话状态机（exam-session.js）：倒计时 / 超时自动交卷 / 检查次数上限 / 交卷锁定 / 重新开始 */
+  {
+    const t0 = 1700000000000;
+    const s = createExamSession();
+    check('考场-初始：未激活、未锁定、不可检查（inactive）、urgency=idle', s.active === false && examLocked(s) === false && examCheckState(s).allowed === false && examCheckState(s).reason === 'inactive' && useExamCheck(s) === false && examUrgency(s) === 'idle', JSON.stringify(s) + ' ' + JSON.stringify(examCheckState(s)));
+
+    const taskMins = TASKS.map(t => ({ id: t.id, m: t.examMinutes }));
+    check('考场-科目规定时长：K31-01～K31-05 均定义正整数 examMinutes（20/30/30/30/35）', taskMins.length === 5 && taskMins.every(x => Number.isInteger(x.m) && x.m > 0) && taskMins.map(x => x.m).join(',') === '20,30,30,30,35', JSON.stringify(taskMins));
+
+    startExam(s, { taskId: 'k31-02', minutes: 30, now: t0 });
+    check('考场-开始：按 examMinutes×60 设定剩余 1800 秒、未交卷、检查 0/1 次、urgency=normal、elapsed=0', s.active && s.taskId === 'k31-02' && s.durationSec === 1800 && s.remainingSec === 1800 && !s.submitted && s.checksUsed === 0 && s.checkLimit === EXAM_CHECK_LIMIT && EXAM_CHECK_LIMIT === 1 && examUrgency(s) === 'normal' && examElapsed(s) === 0, JSON.stringify(s));
+
+    const r1 = tickExam(s, t0 + 1000), r2 = tickExam(s, t0 + 61000);
+    check('考场-倒计时：每 1 秒递减（第 1 秒 1799、第 61 秒 1739），未到点 expired=false、changed=true、examElapsed 同步', r1.remainingSec === 1799 && r1.expired === false && r1.changed === true && r2.remainingSec === 1739 && r2.expired === false && examElapsed(s) === 61, JSON.stringify({ r1, r2, elapsed: examElapsed(s) }));
+
+    tickExam(s, t0 + (30 * 60 - 240) * 1000);
+    const uWarn = examUrgency(s);
+    tickExam(s, t0 + (30 * 60 - 30) * 1000);
+    const uDanger = examUrgency(s);
+    check('考场-临近结束变色：剩余 240 秒 urgency=warn，剩余 30 秒 urgency=danger', s.remainingSec === 30 && uWarn === 'warn' && uDanger === 'danger', JSON.stringify({ rem: s.remainingSec, uWarn, uDanger }));
+
+    const rExp = tickExam(s, t0 + 30 * 60 * 1000 + 250);
+    check('考场-倒计时归零：remainingSec=0、expired=true（调用方据此自动交卷）', rExp.remainingSec === 0 && rExp.expired === true && s.remainingSec === 0, JSON.stringify(rExp));
+
+    const timeoutOnce = submitExamSession(s, { now: t0 + 30 * 60 * 1000 + 300, reason: 'timeout' });
+    const timeoutTwice = submitExamSession(s, { now: t0 + 30 * 60 * 1000 + 500, reason: 'manual' });
+    const afterSubmitTick = tickExam(s, t0 + 31 * 60 * 1000);
+    check('考场-超时自动交卷：submitExamSession(timeout)=true，submitted=true、locked=true、submitReason=timeout、倒计时冻结；重复交卷返回 false', timeoutOnce === true && s.submitted === true && s.submitReason === 'timeout' && s.remainingSec === 0 && examLocked(s) === true && examUrgency(s) === 'idle' && timeoutTwice === false && afterSubmitTick.expired === false && afterSubmitTick.changed === false && s.submitReason === 'timeout', JSON.stringify(s));
+    check('考场-交卷后拒绝检查：examCheckState=submitted、useExamCheck=false（不消耗次数）', examCheckState(s).allowed === false && examCheckState(s).reason === 'submitted' && useExamCheck(s) === false && s.checksUsed === 0, JSON.stringify(examCheckState(s)));
+
+    const b = createExamSession();
+    startExam(b, { taskId: 'k31-04', minutes: 30, now: t0 });
+    check('考场-检查次数上限：第 1 次 useExamCheck 成功（1/1），第 2 次被拒（exhausted）且不再计数', examCheckState(b).allowed === true && examCheckState(b).reason === '' && useExamCheck(b) === true && b.checksUsed === 1 && examCheckState(b).allowed === false && examCheckState(b).reason === 'exhausted' && useExamCheck(b) === false && b.checksUsed === 1, JSON.stringify(b));
+
+    const manualOnce = submitExamSession(b, { now: t0 + 5000, reason: 'manual' });
+    const manualLocked = examLocked(b);
+    startExam(b, { taskId: 'k31-04', minutes: 30, now: t0 + 9000 }); // 「重新开始」：开一场新考试
+    check('考场-手动交卷与重新开始：manual 交卷后锁定；startExam 复位后解锁、检查次数清零、倒计时回满、urgency=normal', manualOnce === true && manualLocked === true && b.submitted === false && examLocked(b) === false && b.checksUsed === 0 && b.remainingSec === 1800 && b.durationSec === 1800 && b.deadlineAt === t0 + 9000 + 1800 * 1000 && b.submitReason === '' && examCheckState(b).allowed === true && examUrgency(b) === 'normal', JSON.stringify(b));
+
+    endExam(b);
+    check('考场-结束会话（切回学习）：endExam 复位为未激活、未锁定、不可检查（inactive）、urgency=idle', b.active === false && b.submitted === false && examLocked(b) === false && examCheckState(b).allowed === false && examCheckState(b).reason === 'inactive' && examUrgency(b) === 'idle' && b.remainingSec === 0, JSON.stringify(b));
   }
   }} catch (err) {
   results.push({ name: '测试运行异常', pass: false, detail: String(err && err.stack || err) });

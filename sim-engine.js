@@ -509,32 +509,43 @@ function evaluateLamps(graph, ctxInput) {
       continue;
     }
     const r = pairLoad(graph, id + ':X1', id + ':X2');
-    out[id] = { lit: r.on, voltage: r.voltage, type: r.type };
+    // 额定 220V 指示灯误承受 380V（L-L）过压 → 烧毁熄灭，不再显示正常点亮
+    const burned = r.on && r.voltage > LOAD_RATED_VOLTAGE;
+    out[id] = { lit: r.on && !burned, voltage: r.voltage, type: r.type, burned, overvoltage: burned };
   }
   return out;
 }
 
 /**
  * 通用负载评估（单相照明与配电科目）：
- * - LAMP：灯泡 L-N 两端有电压且不同根 → 点亮
- * - BALLAST：镇流器 L-N 两端有电压且不同根 → 得电
- * - TUBE：日光灯管 T1-T2 两端有电压且不同根（经镇流器与两路锡焊线构成回路）→ 点亮
- * - XS：三孔插座 L-N 有电压且不同根 → 得电；peOk 表示 PE 端已接地
- * - SPD：电涌保护器 L-N 有电压且不同根 → 接入监视
+ * - LAMP：灯泡 L-N 两端有电压且不同根 → 点亮；若两端电压超过额定 220V（如 L-L 380V）→ 过压烧毁：lit=false、burned=true
+ * - BALLAST：镇流器 L-N 两端有电压且不同根 → 得电；过压时 live=false、burned=true
+ * - TUBE：日光灯管 T1-T2 两端有电压且不同根（经镇流器与两路锡焊线构成回路）→ 点亮；过压时 lit=false、burned=true
+ * - XS：三孔插座 L-N 有电压且不同根 → 得电；过压时 live=false、burned=true；peOk 表示 PE 端已接地
+ * - SPD：电涌保护器 L-N 有电压且不同根 → 接入监视；过压时 live=false、burned=true
  * - branches：各分支断路器（QF2..QF5）负载侧得电情况
+ * 所有 220V 单相负载在过压（> LOAD_RATED_VOLTAGE）时一律按「烧毁异常态」输出：运行标志（lit/live）为 false，
+ * 并附带 burned/overvoltage=true，渲染层据此熄灭不再发光。
  */
 function evaluateLoads(graph, ctxInput) {
   const ctx = resolveCtx(ctxInput);
   const T = ctx.terminals;
-  const out = { lamp: { lit: false, voltage: 0, type: null }, tube: { lit: false, voltage: 0, type: null }, ballast: { live: false, voltage: 0, type: null }, socket: { live: false, voltage: 0, type: null, peOk: false }, spd: { live: false, voltage: 0, type: null }, branches: {} };
-  if (T['LAMP:L'] && T['LAMP:N']) { const r = pairLoad(graph, 'LAMP:L', 'LAMP:N'); out.lamp = { lit: r.on, voltage: r.voltage, type: r.type }; }
-  if (T['BALLAST:L'] && T['BALLAST:N']) { const r = pairLoad(graph, 'BALLAST:L', 'BALLAST:N'); out.ballast = { live: r.on, voltage: r.voltage, type: r.type }; }
-  if (T['TUBE:T1'] && T['TUBE:T2']) { const r = pairLoad(graph, 'TUBE:T1', 'TUBE:T2'); out.tube = { lit: r.on, voltage: r.voltage, type: r.type }; }
+  const out = { lamp: { lit: false, voltage: 0, type: null, burned: false, overvoltage: false }, tube: { lit: false, voltage: 0, type: null, burned: false, overvoltage: false }, ballast: { live: false, voltage: 0, type: null, burned: false, overvoltage: false }, socket: { live: false, voltage: 0, type: null, peOk: false, burned: false, overvoltage: false }, spd: { live: false, voltage: 0, type: null, burned: false, overvoltage: false }, branches: {} };
+  // 220V 单相负载：正常（≤220V 且有电压）→ 运行标志为 true；过压（>220V）→ 烧毁，运行标志为 false
+  const loadState = (r, onKey) => {
+    const burned = r.on && r.voltage > LOAD_RATED_VOLTAGE;
+    const st = { voltage: r.voltage, type: r.type, burned, overvoltage: burned };
+    st[onKey] = r.on && !burned;
+    return st;
+  };
+  if (T['LAMP:L'] && T['LAMP:N']) out.lamp = loadState(pairLoad(graph, 'LAMP:L', 'LAMP:N'), 'lit');
+  if (T['BALLAST:L'] && T['BALLAST:N']) out.ballast = loadState(pairLoad(graph, 'BALLAST:L', 'BALLAST:N'), 'live');
+  if (T['TUBE:T1'] && T['TUBE:T2']) out.tube = loadState(pairLoad(graph, 'TUBE:T1', 'TUBE:T2'), 'lit');
   if (T['XS:L'] && T['XS:N']) {
-    const r = pairLoad(graph, 'XS:L', 'XS:N');
-    out.socket = { live: r.on, voltage: r.voltage, type: r.type, peOk: T['XS:PE'] ? sourcesOf(graph, 'XS:PE').has('PE') : false };
+    out.socket = loadState(pairLoad(graph, 'XS:L', 'XS:N'), 'live');
+    out.socket.peOk = T['XS:PE'] ? sourcesOf(graph, 'XS:PE').has('PE') : false;
   }
-  if (T['SPD:L'] && T['SPD:N']) { const r = pairLoad(graph, 'SPD:L', 'SPD:N'); out.spd = { live: r.on, voltage: r.voltage, type: r.type }; }
+  if (T['SPD:L'] && T['SPD:N']) out.spd = loadState(pairLoad(graph, 'SPD:L', 'SPD:N'), 'live');
   // 分支断路器负载侧
   const defs = [
     ['QF2', ['T1', 'T2'], ['L', 'N']],
@@ -833,8 +844,10 @@ function buildMessagesK3104({ ctx, devices, km, coils, lamps, meters, motor, val
     const c = coils.KM2, on = km.KM2;
     if (on) msgs.push('KM2 线圈 A1-A2 形成 ' + c.voltage + 'V（' + c.type + '）有效回路 → 吸合：主触点与 13NO-14NO 闭合，21NC-22NC 断开。');
   }
-  if (lamps.HL1.lit) msgs.push('HL1 指示灯点亮（' + lamps.HL1.voltage + 'V，' + lamps.HL1.type + '）。');
-  if (lamps.HL2.lit) msgs.push('HL2 指示灯点亮（' + lamps.HL2.voltage + 'V，' + lamps.HL2.type + '）。');
+  if (lamps.HL1.burned) msgs.push('过压烧毁：HL1 指示灯额定 220V，两端误加 ' + lamps.HL1.voltage + 'V（' + lamps.HL1.type + '）过压，已烧毁熄灭（需改接 L-N 220V）。');
+  else if (lamps.HL1.lit) msgs.push('HL1 指示灯点亮（' + lamps.HL1.voltage + 'V，' + lamps.HL1.type + '）。');
+  if (lamps.HL2.burned) msgs.push('过压烧毁：HL2 指示灯额定 220V，两端误加 ' + lamps.HL2.voltage + 'V（' + lamps.HL2.type + '）过压，已烧毁熄灭（需改接 L-N 220V）。');
+  else if (lamps.HL2.lit) msgs.push('HL2 指示灯点亮（' + lamps.HL2.voltage + 'V，' + lamps.HL2.type + '）。');
 
   const meterIds = ['A1', 'A2', 'A3'].filter(id => has(id + ':1'));
   if (meterIds.length && motor.running) {
@@ -884,8 +897,10 @@ function buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, l
   }
   if (km.KM1 && km.KM2) msgs.push('KM1 与 KM2 同时吸合：主回路相间短路，应立即跳闸！');
 
-  if (lamps.HL1.lit) msgs.push('HL1 指示灯点亮（' + lamps.HL1.voltage + 'V，' + lamps.HL1.type + '）。');
-  if (lamps.HL2.lit) msgs.push('HL2 指示灯点亮（' + lamps.HL2.voltage + 'V，' + lamps.HL2.type + '）。');
+  if (lamps.HL1.burned) msgs.push('过压烧毁：HL1 指示灯额定 220V，两端误加 ' + lamps.HL1.voltage + 'V（' + lamps.HL1.type + '）过压，已烧毁熄灭（需改接 L-N 220V）。');
+  else if (lamps.HL1.lit) msgs.push('HL1 指示灯点亮（' + lamps.HL1.voltage + 'V，' + lamps.HL1.type + '）。');
+  if (lamps.HL2.burned) msgs.push('过压烧毁：HL2 指示灯额定 220V，两端误加 ' + lamps.HL2.voltage + 'V（' + lamps.HL2.type + '）过压，已烧毁熄灭（需改接 L-N 220V）。');
+  else if (lamps.HL2.lit) msgs.push('HL2 指示灯点亮（' + lamps.HL2.voltage + 'V，' + lamps.HL2.type + '）。');
 
   const meterIds = ['A1', 'A2', 'A3'].filter(id => has(id + ':1'));
   if (meterIds.length && motor.running) {
@@ -906,18 +921,26 @@ function buildMessagesGeneric({ ctx, devices, km, coils, lamps, meters, motor, l
   }
 
   if (loads) {
-    if (has('LAMP:L')) msgs.push(loads.lamp.lit ? '灯泡 EL 点亮（' + loads.lamp.voltage + 'V，' + loads.lamp.type + '）。' : '灯泡 EL 未点亮：需 QF3 合闸、S1 与 S2 位于同一位置（COM-L1 或 COM-L2），且灯泡 L、N 两端分别接到 S2:COM 与 N 节点。');
+    if (has('LAMP:L')) {
+      if (loads.lamp.burned) msgs.push('过压烧毁：灯泡 EL 额定 220V，两端误加 ' + loads.lamp.voltage + 'V（' + loads.lamp.type + '）过压，灯丝已烧毁熄灭；请把灯泡改接为 L（相线）与 N（零线）220V。');
+      else msgs.push(loads.lamp.lit ? '灯泡 EL 点亮（' + loads.lamp.voltage + 'V，' + loads.lamp.type + '）。' : '灯泡 EL 未点亮：需 QF3 合闸、S1 与 S2 位于同一位置（COM-L1 或 COM-L2），且灯泡 L、N 两端分别接到 S2:COM 与 N 节点。');
+    }
     if (has('BALLAST:L')) {
-      if (loads.ballast.live && loads.tube.lit) msgs.push('镇流器与日光灯管得电点亮（' + loads.ballast.voltage + 'V，' + loads.ballast.type + '）。');
+      if (loads.ballast.burned || loads.tube.burned) msgs.push('过压烧毁：镇流器与日光灯管额定 220V，两端误加 ' + loads.ballast.voltage + 'V（' + loads.ballast.type + '）过压，已烧毁熄灭；请改接为 L-N 220V。');
+      else if (loads.ballast.live && loads.tube.lit) msgs.push('镇流器与日光灯管得电点亮（' + loads.ballast.voltage + 'V，' + loads.ballast.type + '）。');
       else if (loads.ballast.live) msgs.push('镇流器已得电，但日光灯管未点亮：请检查镇流器 T1/T2 与灯管 T1/T2 之间的两根锡焊连线（绞接搪锡）。');
       else if (has('S3:1') && !devices.S3.closed) msgs.push('S3 单控开关处于断开位置：镇流器与日光灯管支路未送电。');
       else msgs.push('镇流器未得电：请检查 S3、镇流器 L/N 与 QF3 出线的接线。');
     }
     if (has('XS:L')) {
-      if (loads.socket.live) msgs.push('三孔插座 XS 已得电（' + loads.socket.voltage + 'V，' + loads.socket.type + '）' + (loads.socket.peOk ? '，PE 保护线已接地。' : '；但 PE 端未接地，请把 XS:PE 接到 PWR:PE！'));
+      if (loads.socket.burned) msgs.push('过压烧毁：三孔插座 XS 额定 220V，L、N 两端误加 ' + loads.socket.voltage + 'V（' + loads.socket.type + '）过压，已烧毁失效' + (loads.socket.peOk ? '。' : '；且 PE 端未接地，请把 XS:PE 接到 PWR:PE！') + '请改接为 L-N 220V。');
+      else if (loads.socket.live) msgs.push('三孔插座 XS 已得电（' + loads.socket.voltage + 'V，' + loads.socket.type + '）' + (loads.socket.peOk ? '，PE 保护线已接地。' : '；但 PE 端未接地，请把 XS:PE 接到 PWR:PE！'));
       else msgs.push('三孔插座 XS 未得电：请检查 QF2 是否合闸，以及 L、N 分别接到 QF2 的 L/N 极出线端。');
     }
-    if (has('SPD:L')) msgs.push(loads.spd.live ? '电涌保护器 SPD 已接入 ' + loads.spd.voltage + 'V（' + loads.spd.type + '）电源，处于正常监视状态。' : '电涌保护器 SPD 未得电或接线不完整：上端 L、N 应取自 QF1 出线，PE 端接至地排。');
+    if (has('SPD:L')) {
+      if (loads.spd.burned) msgs.push('过压烧毁：电涌保护器 SPD 额定 220V，上端 L、N 误加 ' + loads.spd.voltage + 'V（' + loads.spd.type + '）过压，压敏元件已烧毁失效；请把 L、N 分别取自相线 L 与零线 N。');
+      else msgs.push(loads.spd.live ? '电涌保护器 SPD 已接入 ' + loads.spd.voltage + 'V（' + loads.spd.type + '）电源，处于正常监视状态。' : '电涌保护器 SPD 未得电或接线不完整：上端 L、N 应取自 QF1 出线，PE 端接至地排。');
+    }
     if (ctx.kind === 'distribution') {
       for (const id of ['QF2', 'QF3', 'QF4', 'QF5']) {
         if (!has(id + ':L')) continue;

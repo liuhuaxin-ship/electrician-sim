@@ -45,7 +45,7 @@
       </div>
 
       <div class="top-actions">
-        <div class="timer-chip" title="本科目练习用时">
+        <div class="timer-chip" id="timer-chip" title="本科目练习用时" role="timer" aria-label="练习用时 00:00">
           <span class="timer-dot" aria-hidden="true"></span>
           <span id="timer">00:00</span>
         </div>
@@ -55,6 +55,12 @@
         <button type="button" id="m-btn-more" class="m-top-btn m-top-icon" aria-label="更多操作" aria-haspopup="true" aria-expanded="false" title="更多操作"><span aria-hidden="true">⋯</span></button>
         <button type="button" id="btn-check" class="btn btn-primary">
           <span aria-hidden="true">✓</span> 检查接线
+        </button>
+        <button type="button" id="btn-submit" class="btn btn-exam" title="交卷：锁定画布与器件，并解锁错误明细供复盘">
+          <span aria-hidden="true">⏎</span> 交卷
+        </button>
+        <button type="button" id="btn-retake" class="btn btn-exam-ghost" title="重新开始：保留当前接线，重置倒计时与检查次数并解锁画布">
+          <span aria-hidden="true">↻</span> 重新开始
         </button>
         <button type="button" id="btn-auto" class="btn btn-teal">
           <span aria-hidden="true">⚡</span> 一键自动接好
@@ -76,6 +82,8 @@
     <div class="m-more-slot" id="m-slot-more-export"></div>
     <div class="m-more-slot" id="m-slot-more-import"></div>
     <div class="m-more-slot" id="m-slot-more-redo"></div>
+    <div class="m-more-slot" id="m-slot-more-submit"></div>
+    <div class="m-more-slot" id="m-slot-more-retake"></div>
   </div>
 
   <main class="layout">

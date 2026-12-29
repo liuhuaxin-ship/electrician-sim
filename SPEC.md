@@ -1,7 +1,7 @@
 # 高压电工实操台 · 规格书（SPEC）
 
 > 本文件是项目的最高约束。后续任何实现、修改与自检均以本文件为准。
-> 版本：2.1（五科 + UI 体验增强版）｜ 更新日期：2026-12-28 ｜ 目标：纯前端、零构建、离线可运行（通过静态 HTTP 服务访问）。
+> 版本：2.2（五科 + 考场防试错闭环版）｜ 更新日期：2026-12-29 ｜ 目标：纯前端、零构建、离线可运行（通过静态 HTTP 服务访问）。
 
 ## 1. 产品边界与运行形态
 
@@ -10,7 +10,7 @@
 - 启动：在 `electrician-sim/` 目录启动任意静态 HTTP 服务（如 `python -m http.server 8000` 或仓库自带启动脚本），访问 `index.html`。不要直接双击 `index.html`（`file://` 下浏览器会拦截 ESM 模块）。
 - 声音：全程静音，不添加任何音效、语音或 `AudioContext`。
 - 持久化：接线（按科目分开保存）、当前科目、当前模式、当前线色、参考接线开关、右侧面板收起状态保存在 `localStorage`，键名 `electrician-sim:v1:state`；导出/导入使用 JSON 文件。
-- 不持久化：器件机械/电气状态（QF1–QF5、KM1/KM2、SB1–SB3、FR、S1–S3 等）与计时器。页面加载、切换科目、切换模式时一律复位到安全断电状态（断路器分闸、接触器释放、按钮弹起、FR 正常、计时器清零并停止）。
+- 不持久化：器件机械/电气状态（QF1–QF5、KM1/KM2、SB1–SB3、FR、S1–S3 等）、计时器与考场会话（倒计时、已用检查次数、交卷/锁定状态）。页面加载、切换科目、切换模式时一律复位到安全断电状态（断路器分闸、接触器释放、按钮弹起、FR 正常、计时器清零并停止）；刷新页面等于重新开始一场，不保留已交卷/已用次数。
 
 ## 2. 科目清单（5 科）
 
@@ -23,6 +23,8 @@
 | K31-05 | 三相异步电动机正反转运行电路的接线 | motor | 2000×1536 | 11 | 64 | 38 |
 
 说明：K31-04 / K31-05 收紧了顶部与底部垂直留白（画布高度分别由 1760→1728、1600→1536），并设置 `fitCrop: { top: 32, bottom: 8 }`，默认「适配一屏」按去除上下留白后的可见内容区取景，比例更大；其余科目尺寸不变。
+
+考场限时（各科 `examMinutes`，单位分钟）：K31-01 = 20、K31-02 = 30、K31-03 = 30、K31-04 = 30、K31-05 = 35。进入考场或考场内切换科目时按该科 `examMinutes × 60` 秒开启倒计时。
 
 各科目标题、副标题、难度、参考用时、任务摘要、接线步骤、要点口诀、线色规则、操作说明均定义在 `tasks.js` 的 `TASKS` 中，界面直接读取，不在 `app.js` 重复维护文案。
 
@@ -57,8 +59,14 @@
 - **学习模式（learning）**：可使用参考虚线、一键自动接好、查看参考图纸页签与灯箱；检查结果明细直接展开。
 - **考场模式（exam）**：
   - 禁用参考接线虚线、参考图纸页签与一键自动接好；切到考场时自动隐藏参考层。
-  - 点击「检查接线」后只显示分数、是否通过、分项统计（缺失/多余、重复并联、错色、零地混接等计数）与摘要；**逐条错误明细与具体标准答案端子列表默认锁定**，需手动点「查看明细」才展开，按钮 `aria-expanded` 同步，再点「收起明细」折叠。
-  - 检查后一旦修改任何接线，检查结果立即清空、明细重新锁定（面板回到「尚未检查」），需重新「检查接线」；若检查结果依赖的导线签名已变化（防御性兜底），同样锁定并提示“检查后接线已改动，明细已重新锁定”。
+  - **限时与自动交卷**：进入考场（或考场内切换科目）即按该科 `examMinutes` 开启一场倒计时考试（会话逻辑在纯函数模块 `exam-session.js`，时间由调用方传入）。倒计时归零自动交卷：`remainingSec = 0`、`submitReason = 'timeout'`，其余行为与手动交卷一致。
+  - **检查次数限制**：每场仅 1 次（`EXAM_CHECK_LIMIT = 1`）。第 1 次「检查接线」计分并消耗次数；之后再次点击被拒，toast 提示检查机会已用完，不再计分也不改变结果。改线只清空检查结果，**不回退已用次数**。
+  - **交卷前不显示错误明细**：点击「检查接线」后只显示分数、是否通过、分项统计（缺失/多余、重复并联、错色、零地混接等计数）、扣分项与摘要；**不显示逐条错误明细与具体标准答案端子列表，也不提供「查看明细」按钮**，面板固定显示「明细已锁定 · 交卷前不显示错误端子明细；本场检查机会剩余 n/1 次，交卷后自动解锁明细供复盘」。
+  - 检查后一旦修改任何接线，检查结果立即清空（面板回到未检查状态，仍不显示明细），需重新检查（但次数已上限）；若检查结果依赖的导线签名已变化（防御性兜底），同样锁定并提示“检查后接线已改动，明细已重新锁定”。
+  - **交卷即评分并解锁明细**：顶栏「交卷」（`#btn-submit`，手机端在情境条或「更多」菜单）手动交卷；若交卷时没有未过期的检查结果，自动执行一次评分（不消耗检查次数）。交卷后 `submitted = true`、面板标注「已交卷」，错误明细默认展开并出现「收起明细 / 查看明细」按钮，可自由折叠/展开复盘；超时交卷的说明文案为「超时自动交卷」。
+  - **交卷后锁定**：交卷后画布与器件只读——点端子接线、删线、撤销/重做、清空、一键自动接好、导入、合/分闸、切换开关、按压按钮、复位 FR、切换线色、切换科目全部被拦截并 toast 提示；只有「重新开始」（`#btn-retake`）能解锁。
+  - **重新开始**：保留当前接线，清空检查结果与展开态、复位器件到安全断电状态、检查次数清零、按当前科目重新开启一场倒计时（`data-exam-state = active`）。考场内未交卷时切换科目视为开启新一场；切回学习模式则结束考场会话（`data-exam-state = off`，计时器复位为正计时）。
+  - **计时器与按钮**：学习模式为正计时；考场为 mm:ss 倒计时，色态依次为 `.is-exam`（考试中，琥珀）→ `.is-warn`（剩余 ≤ 300 秒，橙并脉冲）→ `.is-danger`（剩余 ≤ 60 秒，红并快脉冲）→ `.is-submitted`（交卷后冻结为灰，与 `is-exam` 兼容共存）。`#app[data-exam-state]` 取 `off | active | submitted`，据此与 `data-mode="exam"` 共同控制「交卷 / 重新开始」按钮显隐；手机端竖屏两按钮迁入情境条槽位（`#m-slot-ctx`），横屏迁入「更多」菜单槽位（`#m-slot-more-submit` / `#m-slot-more-retake`）。
   - **画布防泄题**：五科区带标签的完整版（含走线顺序、元件清单等学习提示）与各科 `boardTitle` 的答案性副文本均归入 `.train-only-hint`，考场一律隐藏；考场只显示中性区名（如「主回路」「控制回路」「进线开关、电涌保护与分路开关」「零排 N / 地排 PE」）。「一键自动接好」在考场保持 `display: none`。
   - **故障通知防泄题**：考场中非跳闸类接线故障（零地混接等）的横幅固定为简短中性提示「接线故障：检测到接线故障，请自行排查后重新验证。」，toast 为通用文案「接线故障：请排查接线错误」；故障红圈在点击「检查接线」前不落点定位导线，点击检查后才出现；检查后再改线导致 `checkResult` 清空时红圈再次隐藏。短路跳闸属于器件机械反馈，照常标出并显示「短路跳闸…」。学习模式横幅、红圈与诊断显示带标签的详细消息（含「严禁零地混接」）。
   - 切换模式时 `setMode()` 先 `clearToasts()`，防止学习模式提示残留进考场。
@@ -103,7 +111,7 @@
 ### 6.5 电压等级与 PE 回线诊断（`evaluateDiagnostics` → `warnings`）
 
 - 接触器线圈实际电压低于额定 380V（如 A1 误接 N、得到 220V L-N）→ `type:'undervoltage'`。
-- 额定 220V 的单相负载实际承受电压高于 220V（如误接两相 380V）→ `type:'overvoltage'`；低于 220V 且不成正常回路时 → `type:'undervoltage'`。
+- 额定 220V 的单相负载实际承受电压高于 220V（如误接两相 380V）→ `type:'overvoltage'`，同时该负载置为**过压烧毁异常态**：`burned = true`、`overvoltage = true`，点亮/带电标志 `lit / live` 一律为 `false`（不再显示正常点亮）；涉及灯泡（`lamp` / 灯具 `lamps` 的 HL1/HL2）、镇流器与日光灯管（`ballast` / `tube`）、三孔插座（`socket`）、电涌保护器（`spd`）。消息构建器优先输出「过压烧毁：…」文案（说明额定 220V、实际电压与改接方法），不再落到「未点亮 / 未得电」误导分支，其后仍保留 `overvoltage` 警告条目。低于 220V 且不成正常回路时 → `type:'undervoltage'`。
 - PE 保护线被当作载流回线使用（PE 与 N 混用、负载回线经 PE 返回且无 N 回路）→ `type:'pe-return'`，明确诊断。
 - 两套诊断消息构建器（K31-04 专用与通用）末尾统一追加竞态提示与警告消息；界面 `msgClass` 将 `过压|严禁|混接` 归为 danger、`欠压|回线|竞态` 归为 warn。
 
@@ -119,6 +127,9 @@
   km: { KM1, KM2 }, motor, coils, lamps, meters, loads, nodePotentials, messages, ...
 }
 ```
+
+- `loads.lamp / tube / ballast / socket / spd` 等负载结果带 `voltage, type, burned, overvoltage, lit | live`；过压时 `burned/overvoltage` 为 `true`、`lit/live` 为 `false`（正常 L-N 220V 接线均为 `false`，不误报）。
+- 渲染层：`app.js` 的 `renderDevices` 按仿真结果给对应器件元素写入 `data-burned="true"`（非烧毁时移除）；`style.css` 据此熄灭光晕并把灯罩/灯管/指示灯置为焦黑暗态。界面层 `state.overvoltage` 由 `sim.warnings` 中 `type === 'overvoltage'` 推导。
 
 ## 7. 评分与检查（`tasks.js` 的 `checkWiring`）
 
@@ -151,9 +162,10 @@
 
 ## 8. 界面状态与自动化接口
 
-- `window.__elecSim` 暴露：`getState()`、`clickTerminal(id)`、`setColor(key)`、`setButton(id, pressed)`、`toggleQF(id)`、`runCheck()`、`task(id)`、`mode('learning'|'exam')`、`deleteWire(id)`、`autoWire()`、`confirmModal()`、`modalOpen()`，以及画布/提示控制：`boardView()`、`clientToBoard(x, y)`、`zoomAt(factor, clientX, clientY)`、`zoomCenter(factor)`、`resetView()`、`panBy(dx, dy)`、`setSideCollapsed(flag)`、`toast(message, type, duration)`、`clearToasts()`、`toastLog()`、`toastHistory()`，供自检与 UI 实测脚本使用。
-- `getState()` 至少包含：`taskId, mode, sideTab, sideCollapsed, board { width, height }, wires, routeCount, devices, sim { shortCircuit, tripped, race, warnings, km, motor, ... }, fault, check, checkExpanded, check.duplicateWires, check.correctColoredRefs, check.refWireCount, check.summary`。
-- 故障横幅 `#fault-banner`：桌面端绝对定位于画布右上，`pointer-events: none`，**不再限制 max-height 或内部滚动**（完整展示长消息）；≤1100px 回到文档流。短路/零地混接时显示红色故障横幅；非跳闸故障用 amber 徽标「接线故障」，诊断面板 meta 注明「接线故障（零地混接等，不跳闸）」。
+- `window.__elecSim` 暴露：`getState()`、`clickTerminal(id)`、`setColor(key)`、`setButton(id, pressed)`、`toggleQF(id)`、`runCheck()`、`submitExam(reason)`、`retakeExam()`、`examState()`、`examAdvanceClock(sec)`（仅自动化：把本场截止时间提前 sec 秒并立即走一次真实计时 tick，验证倒计时归零自动交卷）、`task(id)`、`mode('learning'|'exam')`、`deleteWire(id)`、`autoWire()`、`confirmModal()`、`modalOpen()`，以及画布/提示控制：`boardView()`、`clientToBoard(x, y)`、`zoomAt(factor, clientX, clientY)`、`zoomCenter(factor)`、`resetView()`、`panBy(dx, dy)`、`setSideCollapsed(flag)`、`toast(message, type, duration)`、`clearToasts()`、`toastLog()`、`toastHistory()`，供自检与 UI 实测脚本使用。
+- `getState()` 至少包含：`taskId, mode, sideTab, sideCollapsed, board { width, height }, wires, routeCount, devices, sim { shortCircuit, tripped, race, warnings, km, motor, ... }, fault, check, checkExpanded, check.duplicateWires, check.correctColoredRefs, check.refWireCount, check.summary, check.final, check.reason, overvoltage, exam { active, submitted, locked, taskId, durationSec, remainingSec, elapsedSec, checksUsed, checkLimit, submitReason, urgency }`。其中 `check.final` 表示该结果是交卷时的最终评分、`check.reason` 为 `manual | timeout`；`exam.urgency` 为 `idle | normal | warn | danger`；`examState()` 返回同一组考场字段外加 `readOnly`。
+- **手机端布局判定**（`isMobileBoardLayout` / `syncMobileLayout`）：命中手机断点（窄屏或粗指针）时为 `portrait | landscape`，否则 `desktop`；跨越手机断点时统一调用 `syncBoardView(true)`——进入手机布局回到工作倍率，离开手机布局（含非粗指针横屏尺寸）复位为 100% 适配一屏。`onCanvasFrameResize`（ResizeObserver）与 `window resize` 都在 `info.breakpointChanged` 时复位；`syncMobileLayout` 完成搬迁后立即 `renderMobileCtx()` 与 `renderMobileBadges()`，保证桌面 resize 进手机竖屏时情境条导线计数即刻刷新。
+- 故障横幅 `#fault-banner`：桌面端绝对定位于画布右上，`pointer-events: none`，**不再限制 max-height 或内部滚动**（完整展示长消息）；≤1100px 回到文档流。短路/零地混接时显示红色故障横幅；非跳闸故障用 amber 徽标「接线故障」，诊断面板 meta 注明「接线故障（零地混接等，不跳闸）」。考场中出现过压烧毁（`state.overvoltage`）且无 `state.fault` 时，显示中性现象级横幅（`.fault-banner.is-warn`）「过压烧毁：检测到过压烧毁异常，请排查电源接线。」，并在首次出现时 toast「检测到过压烧毁异常，请排查电源接线」；不点名具体器件与端子。
 - Toast 队列规则（`toast()`）：最多同时显示 2 条（`TOAST_MAX = 2`），正在淡出的 `.is-leaving` 条目不占名额；同文案（`data-toast-msg`）仍在显示时去重并重置停留计时；同类型（info/success/warn/error）新提示替换旧提示；优先级 `info/success=1 < warn=2 < error=3`，超出上限时淘汰当前显示中「最低优先级里最旧」的一条，若新提示优先级低于栈内所有条目则直接丢弃新提示，保护 warn/error 不被低优先级顶掉。旧版独立的 `dismissToast` 已移除，统一由 `removeToast` 清理。
 - 弹窗（一键自动接好确认等）具备 `role="dialog"`、`aria-modal` 与遮罩；toast 容器 `#toast-stack` 为 `aria-live="polite"`，≤1100px 固定贴视口底部。
 
@@ -161,7 +173,7 @@
 
 - `localStorage['electrician-sim:v1:state']`：`{ version, taskId, mode, wiresByTask: { [taskId]: [{ id, from, to, color }] }, color, showRef, sideCollapsed, ... }`；读取时做容错与字段校验，无法识别的数据回退默认值。
 - 导出 JSON：包含完整持久化状态；导入时校验结构后覆盖并刷新界面。
-- 器件状态、导线选中态、检查展开态、撤销/重做栈不持久化。
+- 器件状态、导线选中态、检查展开态、撤销/重做栈、过压异常态、考场会话（倒计时/已用检查次数/交卷与锁定状态）不持久化。
 
 ## 10. 代码结构与职责
 
@@ -169,26 +181,29 @@
 | --- | --- |
 | `index.html` | 页面骨架：顶栏（模式/科目/计时器）、工具栏缩放控制条、SVG 画板、右侧页签与折叠/展开按钮、弹窗、toast 容器 |
 | `style.css` | 全部样式与响应式断点（缩放控制条、侧栏折叠、防泄题隐藏、导线层级、故障横幅、Toast 队列、1320/1100/860/560 断点） |
-| `app.js` | 状态管理、渲染（画板/面板/参考图纸灯箱）、交互事件、画布缩放平移、侧栏折叠、防泄题、故障横幅与红圈、Toast 队列、检查面板锁定逻辑、`__elecSim` |
-| `sim-engine.js` | 纯函数仿真引擎：上下文解析、网表/导通求解、短路与 N-PE 检测、竞态、电压诊断、消息构建 |
-| `tasks.js` | 5 科任务元数据、参考导线、颜色规则、`checkWiring` 评分 |
+| `app.js` | 状态管理、渲染（画板/面板/参考图纸灯箱）、交互事件、画布缩放平移、侧栏折叠、防泄题、故障横幅与红圈、Toast 队列、检查面板锁定逻辑、考场会话驱动（倒计时/自动交卷/检查次数/交卷锁定/重新开始/手机按钮搬迁）、过压烧毁态与中性横幅、手机断点切换时的情境条同步与缩放复位、`__elecSim` |
+| `exam-session.js` | 纯函数考场会话状态机（无 DOM，时间由调用方传入）：`EXAM_CHECK_LIMIT = 1`、`EXAM_WARN_SECONDS = 300`、`EXAM_DANGER_SECONDS = 60`、`createExamSession`、`startExam`、`endExam`、`tickExam`、`examElapsed`、`examLocked`、`examCheckState`、`useExamCheck`、`submitExamSession`、`examUrgency` |
+| `sim-engine.js` | 纯函数仿真引擎：上下文解析、网表/导通求解、短路与 N-PE 检测、竞态、电压诊断、过压烧毁状态与消息构建 |
+| `tasks.js` | 5 科任务元数据（含 `examMinutes` 考场限时）、参考导线、颜色规则、`checkWiring` 评分 |
 | `layouts.js` / `extra-layouts.js` / `components.js` | 各科元件布局与端子定义、`getLayout` |
 | `router.js` | 8px 栅格正交自动布线 |
 | `ref-schematics.js` / `ref-kit.js` / `ref-k3101.js`～`ref-k3105.js` | 5 科内嵌 SVG 参考原理图与灯箱数据 |
-| `selftest.html` | 引擎 + 评分 + 回归自检页（浏览器打开读取 `window.__TEST_RESULT__`） |
-| `uitest.html` | 旧版三科 UI 自检遗留脚本（未随五科与本轮修复同步，见 §11） |
+| `selftest.html` | 引擎 + 评分 + 考场会话状态机 + 过压烧毁回归自检页（浏览器打开读取 `window.__TEST_RESULT__`，当前 187 项） |
+| `uitest.html` | UI 自检页：旧版三科桌面用例（[01]–[31]，遗留失败）+ 手机端专项 [32]–[42] + 断点切换回归 [43]–[45] + 考场 UI 闭环冒烟 [46]–[51]（见 §11） |
 
 ## 11. 自检与验收要求
 
-- `selftest.html` 必须全部通过，当前共 **173 项**，至少覆盖：
+- `selftest.html` 必须全部通过，当前共 **187 项**（v2.1 基线 173 项 + 本轮新增 14 项），至少覆盖：
   - 5 科参考接线自检（`assertReferenceClean`：拓扑 clean、100 分、线色全对、无重复并联、自动布线 0 fallback）；
   - 短路跳闸、纯零地混接（K31-01 零排-地排短接、K31-02 插座 N/PE 互换，不跳闸、`fault.trip === null`、消息含「严禁零地混接」）；
   - K31-05 双吸合竞态先到优先 KM1、竞态提示、互锁旁路时顺序按压仍触发短路跳闸；
   - 线色加权（1 根→1 分、17 根→10 分/总分 15）、错色扣分、缺失/多余扣分；
   - 重复并联（同路径重复、并联多根、多根重复扣分、5 科参考无误报）；
   - 过压（K31-02 负载误接 L-L）、欠压（K31-04 线圈 A2 接 N 得 220V）、PE 回线诊断；
-  - 严格上下文（`simulate` 不传 layout 抛错、`resolveCtx` 无效抛错、`getTask`/`getLayout` 未知 id 抛错）。
-- 修改 `sim-engine.js` / `tasks.js` / `layouts.js` / `app.js` / `style.css` 后，必须：`node --check` 全部改动 JS；重跑 `selftest.html` 至 173/173；重跑离线回归脚本与关键 UI 实测（学习模式重复并联与线色加权、考场明细锁定/展开/改线重锁、考场 K31-01 零地混接横幅与 toast、K31-05 竞态提示、≤860px 计时器可见；以及画布缩放/平移后端子点击 0 偏移、侧栏折叠、五科考场中性区名与提示隐藏、故障红圈检查前后显隐、Toast 优先级与去重、1200/1000/480 响应式）。
-- `uitest.html` 为旧版三科（画布 1760×1000）遗留脚本，尚未同步五科与本轮改动，不得作为当前验收依据；其重写列为遗留项。
-- 文档（`SPEC.md`、`REPORT.md`）必须与当前实现同步更新，不得保留过期的三科 / 220V 控制口径。
-- 提交时不得包含 `artifacts/` 下的截图/临时 HTML（`.gitignore` 已忽略 `artifacts/*.png`、`artifacts/*.html`）。
+  - 严格上下文（`simulate` 不传 layout 抛错、`resolveCtx` 无效抛错、`getTask`/`getLayout` 未知 id 抛错）；
+  - **（§8.10 新增 3 项）过压烧毁异常态**：K31-02 两相取电 380V L-L 时灯泡/镇流器/灯管/插座 `burned/overvoltage = true` 且 `lit/live = false`，消息给出「过压烧毁：…」文案且不落入「未点亮 / 未得电」分支；正常 L-N 220V 接线不误报烧毁；
+  - **（§8.11 新增 11 项）考场会话状态机（`exam-session.js`）**：初始 inactive、五科 `examMinutes`（20/30/30/30/35）、`startExam` 设定剩余秒数、`tickExam` 逐秒递减与 `examElapsed`、剩余 240 秒 warn / 30 秒 danger、归零 `expired`、超时自动交卷（`submitReason = timeout`、冻结倒计时、重复交卷返回 false）、交卷后拒绝检查、检查次数 1 次上限与 `exhausted`、手动交卷与「重新开始」复位、`endExam` 结束会话。
+- 修改 `sim-engine.js` / `tasks.js` / `layouts.js` / `app.js` / `style.css` / `exam-session.js` / `index.html` 后，必须：对全部改动 JS 做语法检查（有 Node 时 `node --check`；无 Node 的环境以浏览器加载页面无语法/运行期错误为准）；重跑 `selftest.html` 至 **187/187**；重跑 `uitest.html` 确认手机端专项与新增回归全部通过（见下条）；并做关键 UI 实测（学习模式重复并联与线色加权、考场交卷前明细锁定、交卷后解锁与锁定、重新开始解锁、倒计时归零自动交卷、考场 K31-01 零地混接横幅与 toast、K31-05 竞态提示、≤860px 计时器可见；以及画布缩放/平移后端子点击 0 偏移、侧栏折叠、五科考场中性区名与提示隐藏、故障红圈检查前后显隐、Toast 优先级与去重、1200/1000/480 响应式、手机布局进出时的情境条刷新与缩放复位）。
+- `uitest.html` 当前共 **51 项**：其中 [01]–[31] 为旧版三科（画布 1760×1000、旧文案）桌面遗留脚本，仍有 11 项失败，**不得作为当前验收依据**；[32]–[42] 为手机端专项（11 项，全通过）；本轮新增 [43]–[45] 手机断点切换回归（桌面 iframe 缩到 390×844 情境条计数即时刷新、手机竖屏接线后计数同步、离开手机布局非粗指针 844×390 时缩放复位 100% 且按钮归位顶部操作区）与 [46]–[51] 考场 UI 闭环冒烟（切入考场按钮与计时器态、交卷前无明细且仅 1 次检查机会、二次检查被拒、交卷评分并解锁明细与锁定、重新开始解锁复位、倒计时归零自动交卷），新增 9 项全部通过。旧三科桌面用例的重写仍列为遗留项。
+- 文档（`SPEC.md`、`REPORT.md`）必须与当前实现同步更新，不得保留过期的三科 / 220V 控制口径或过期用例数量。
+- 提交时不得包含 `artifacts/` 下的截图/临时 HTML（`.gitignore` 已忽略 `artifacts/*.png`、`artifacts/*.html`）以及 `jpg/` 目录和任何 `_probe*` / `_shot*` / `_dbg*` 等临时探针文件。

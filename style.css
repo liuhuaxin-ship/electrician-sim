@@ -104,6 +104,16 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .topbar .btn { padding: 5px 11px; border-radius: 9px; font-size: 12.5px; gap: 4px; }
 .topbar .btn:hover { transform: none; }
 .timer-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 0 3px rgba(15, 154, 141, .14); }
+/* 考场倒计时视觉：考试中琥珀态 → ≤5 分钟预警（橙，脉冲）→ ≤1 分钟危险（红，快脉冲）→ 已交卷冻结（灰） */
+.timer-chip.is-exam { background: #fff8ec; border-color: #f0d7ac; color: #8a5300; }
+.timer-chip.is-exam .timer-dot { background: #d98a0b; box-shadow: 0 0 0 3px rgba(217, 138, 11, .16); }
+.timer-chip.is-warn { background: #fff3e0; border-color: #f2bf7e; color: #b25a00; }
+.timer-chip.is-warn .timer-dot { background: #e07b00; box-shadow: 0 0 0 3px rgba(224, 123, 0, .2); animation: timerPulse 1.6s ease-in-out infinite; }
+.timer-chip.is-danger { background: #fdecea; border-color: #efb9b4; color: #b3261e; }
+.timer-chip.is-danger .timer-dot { background: #dc443b; box-shadow: 0 0 0 3px rgba(220, 68, 59, .24); animation: timerPulse .8s ease-in-out infinite; }
+.timer-chip.is-submitted { background: #eef2f6; border-color: #d5dde6; color: var(--muted); }
+.timer-chip.is-submitted .timer-dot { background: #8a98a8; box-shadow: 0 0 0 3px rgba(138, 152, 168, .14); animation: none; }
+@keyframes timerPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: .6; } }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   border: 1px solid var(--line-strong); background: #fff; color: var(--ink-2);
@@ -121,6 +131,15 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .btn-ghost { background: #fff; color: var(--ink-2); }
 .btn-danger { background: linear-gradient(180deg, #e9574f, #d83b33); color: #fff; border-color: #bd2c25; }
 .btn:disabled.btn-teal, .btn:disabled.btn-primary { filter: grayscale(.25); }
+.btn-exam { background: linear-gradient(180deg, #f0a020, #d9860b); color: #fff; border-color: #b96f05; box-shadow: 0 4px 12px rgba(217, 138, 11, .25); }
+.btn-exam:hover { background: linear-gradient(180deg, #f6aa2b, #d2830a); box-shadow: 0 6px 16px rgba(217, 138, 11, .3); }
+.btn-exam-ghost { background: #fff; color: #8a5300; border-color: #e6c48c; }
+.btn-exam-ghost:hover { background: #fff8ec; }
+/* 考场专用按钮：默认隐藏；考场进行中显示「交卷」，已交卷隐藏「交卷」并显示「重新开始」 */
+#btn-submit, #btn-retake { display: none; }
+.app[data-mode="exam"][data-exam-state="active"] #btn-submit { display: inline-flex; }
+.app[data-mode="exam"][data-exam-state="submitted"] #btn-retake { display: inline-flex; }
+.topbar #btn-check.is-exam-locked { filter: saturate(.55) brightness(.97); }
 
 .taskbar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -470,6 +489,14 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 .socket[data-live="true"][data-pe-ok="false"] .socket-glow { stroke: #ff7a3d; }
 .spd .spd-led { transition: fill .18s, filter .18s; }
 .spd[data-live="true"] .spd-led { fill: #38d67c; filter: drop-shadow(0 0 3px rgba(56, 214, 124, .9)); }
+/* 过压烧毁异常态：220V 负载误接 380V 过压 → 熄灭 / 焦黑，不再显示正常点亮（data-burned 由 app.js 按仿真结果设置） */
+.lamp[data-burned="true"] .lamp-glow, .tube[data-burned="true"] .tube-glow { opacity: 0 !important; filter: none !important; }
+.lamp[data-burned="true"] .lamp-lens { fill: #2b2b2b !important; stroke: #4a3a34 !important; filter: grayscale(1) brightness(.5) !important; }
+.lamp[data-burned="true"] .lamp-gloss { opacity: 0 !important; }
+.tube[data-burned="true"] .tube-glow { fill: none !important; stroke: none !important; }
+.tube[data-burned="true"] .tube-core { fill: #24201f !important; stroke: #3a3331 !important; filter: none !important; opacity: 1 !important; }
+.ballast[data-burned="true"] .ballast-led, .socket[data-burned="true"] .ballast-led, .spd[data-burned="true"] .spd-led { fill: #5a2320 !important; filter: none !important; }
+.socket[data-burned="true"] .socket-glow { opacity: 0 !important; filter: none !important; }
 
 /* 电流表：指针按读数偏转；读数亮起表示 TA 二次侧闭合且有电流；考场模式隐藏数字读数 */
 .ammeter .meter-needle { transition: transform .45s cubic-bezier(.22, .8, .26, 1); }
@@ -543,6 +570,9 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
 }
 .fault-banner .fb-icon { flex: 0 0 auto; width: 19px; height: 19px; border-radius: 50%; background: var(--red); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 900; font-size: 12px; margin-top: 0; }
 .fault-banner strong { color: #a8231c; font-weight: 800; }
+.fault-banner.is-warn { background: rgba(255, 249, 239, .97); border-color: #f0cf9a; box-shadow: 0 8px 22px rgba(180, 110, 10, .16); color: #8a5300; }
+.fault-banner.is-warn .fb-icon { background: #d98a0b; }
+.fault-banner.is-warn strong { color: #8a5300; }
 .tooltip {
   position: absolute; z-index: 20; pointer-events: none;
   width: max-content; max-width: 286px;
@@ -921,6 +951,7 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   .m-ctx .tool-btn, .m-ctx .btn { height: 28px; padding: 0 9px; border-radius: 8px; font-size: 12px; }
   .m-ctx #btn-zoom-out, .m-ctx #btn-zoom-in, .m-ctx #zoom-label { display: none; }
   .m-ctx.is-busy #btn-check { display: none; }
+  .app[data-mode="exam"] .m-ctx.is-busy #btn-submit, .app[data-mode="exam"] .m-ctx.is-busy #btn-retake { display: none; }
   .app[data-morient="landscape"] .m-ctx #btn-check { display: inline-flex; } /* 横屏检查在右轨，胶囊内不重复显示 */
 
   /* ---------- 竖屏拇指条 ---------- */
