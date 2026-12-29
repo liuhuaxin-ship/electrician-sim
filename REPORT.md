@@ -1,9 +1,9 @@
 # 高压电工实操台 · 验收报告（REPORT）
 
 > 交付物：`electrician-sim/` 纯前端、零构建、离线可运行的多科目电工实操接线训练台（5 科：K31-01 ～ K31-05）。
-> 当前版本：v2.4（考场防作弊补漏 + 手机端低帧率专项）｜ 报告日期：2026-12-29
-> 自检结果（Chrome headless 实测）：**`selftest.html` 240/240 通过**；`uitest.html` 60 项中 **49 通过 / 11 失败**（失败均为旧三科桌面遗留 [01]–[31]，v2.4 改动与新增用例 [32]–[60] 全部通过，0 新失败）；v2.3 临时集成探针 30/30（探针已删除，不随仓库提交）。
-> 说明：本报告取代此前 v2.3 及更早记录；当前规格以 [SPEC.md](SPEC.md) v2.4 为准。v2.3 历史修复见 §3，v2.3 历史自检见 §4，提交历史见 §7。
+> 当前版本：v2.5（手机端外层容器常驻 GPU transform + 控制台泄题面脱敏）｜ 报告日期：2026-12-29
+> 自检结果（Chrome headless 实测）：**`selftest.html` 246/246 通过**；`uitest.html` 60 项中 **49 通过 / 11 失败**（失败均为旧三科桌面遗留 [01]–[31]，v2.5 与 v2.4 改动及用例 [32]–[60] 全部通过，0 新失败）；v2.3 临时集成探针 30/30（探针已删除，不随仓库提交）。
+> 说明：本报告取代此前 v2.4 及更早记录；当前规格以 [SPEC.md](SPEC.md) v2.5 为准。v2.4 历史修复摘要见 §2.8，v2.3 历史修复见 §3，v2.3 历史自检见 §4，提交历史见 §7。
 
 ## 1. 科目概览
 
@@ -17,62 +17,59 @@
 
 5 科均包含：任务说明（摘要 / 步骤 / 要点口诀 / 线色规则 / 操作说明）、固定布局与端子、标准参考导线（全部经 8px 栅格正交路由器生成，0 fallback）、「参考图纸」页签内嵌 SVG 原理图与缩放灯箱。
 
-## 2. v2.4 本轮修复（Part A 考场防作弊补漏 4 处 + Part B 手机端低帧率 / 卡顿专项 3 项）
+## 2. v2.5 本轮修复（Part A 手机端外层容器常驻 GPU transform 3 项 + Part B 控制台泄题面脱敏 2 项）
 
-背景：v2.3 之后仍剩 4 处防作弊缝与手机端绘制卡顿——① 切学习只作废当前科，其他科休眠会话可保留；② 考场未禁导出且无跨标签页同步；③ `getState().check` 未交卷仍返回完整 `errors / duplicateWires`，`deadlineAt` 可被改到远未来；④ 手机拖动 / 捏合每帧改 `viewBox` 触发整棵 SVG 重排重绘，`renderBoardView` 同步读 `getScreenCTM()`，手机端还有 SVG filter、backdrop-filter 与发光动画叠加。本轮按 A-1～A-4、B-5～B-7 全部闭合。
+背景：v2.4 的手机手势虽然手势期间不再改 `viewBox`，但仍把 `transform` 写在 `#board` 上（临时 `will-change`、起手加抬手删），抬手后又清空 `transform` 再重写 `viewBox`，每帧除 rAF 外还并行挂着 `setTimeout(16)` 兜底，并调用 `updateZoomLabel()` 等，拖动手感仍有起手 / 抬手顿挫，「回到起点」按钮的显隐在手势中也按旧视口计算；另外 Muse 复核指出 2 处控制台泄题面：考场未交卷时 `getState().fault / sim.warnings` 暴露故障文案与定位导线，`refRoutes()` 可直接读出参考接线路由。本轮按 A-1～A-3、B-4～B-5 全部闭合。
 
-### 2.1 A-1：切学习跨科作废全部会话
+### 2.1 A-1：手机端画布变换升级为外层 `#canvas-stage` 常驻 GPU transform
 
-- 只要任一科目存在活跃或已交卷考场会话（扫描全部 `TASKS` 的 `examSessions`，不再只看当前科），`setMode('learning')` 就先弹确认框。`openVoidExamConfirm()` 统计涉及科目数、已交卷数、各科考场接线数与总根数；标题「作废所有科目的考场会话并切回学习模式？」，正文含「作废所有科目的未结束考场会话并清空考场接线」「共 N 个科目」「清空考场接线 M 根」，存在已交卷会话时标注「已交卷」（兼容旧断言 /已交卷|交卷结果/）；确认按钮「全部作废并切回学习」。
-- `voidExamAndGoLearning()` 遍历全部 `TASKS`：`endExam`、`examSessions.delete(taskId)`、`examWiresByTask[taskId] = []`、清 `exam:<taskId>` 撤销/重做两栈，再清选中与起点并 `applyMode('learning')`。学习桶与学习撤销历史不变；作废后重进任一科均为全新一场。
+- `index.html`：`<div class="canvas-inner" id="canvas-stage">`。
+- `style.css` 移动媒体查询：`.canvas-scroll { position: relative; … }`；`.canvas-inner` 改为 `position:absolute; left:0; top:0; display:block; transform-origin:0 0; will-change:transform; contain:layout style paint`（**常驻**，不随手势增删）；移除 `.canvas-frame.is-gesturing #board { will-change: transform; }`（`#board` 自身不再加 `will-change`），保留 `.is-gesturing` 下暂停 `.wire-glow / .pending-ring / .fault-ring` 动画。
+- `app.js`：新增 `stageEl = $('canvas-stage')`、`mobileStageScale(z)`、`mobileStageTransform(z, cx, cy)`。手机端 `#board` 始终保持 `viewBox = '0 0 ' + BOARD.width + ' ' + BOARD.height` 与固定像素尺寸（不随手势或提交变化）；stage 由 JS 按 `BOARD.width × BOARD.height` 写内联 px 宽高，`#board` 宽高 100% 使 1 画板单位 = 1px。`renderBoardView()` 手机端只在 width / height / transform 字符串变化时写入 `stageEl.style`（否则零写入），transform 为 `translate3d(fw/2 - s*cx, fh/2 - s*cy, 0) scale(s)`，`s = fw * z / base.w`（与 `boardScale()` / `terminalInViewport()` 同构）；桌面端保持原 `viewBox` 方案，切回桌面时清空 stage 的 `transform / width / height` 并恢复 `viewBox`。
+- 手势预览与提交：`gesturePreview` 增加 `labelZ`（上次写缩放标签时的倍率）与 `mode`（待处理通道 `'raf' | 'timer'`，flush 后清空）；新增 `gesturePreviewStageTransform(gp)`：`sAbs = scale0 * s`、`txAbs = fw/2 + tx - sAbs*cx0`、`tyAbs = fh/2 + ty - sAbs*cy0`；`applyGesturePreviewFrame()` 只写 stage transform（相等不写）；`commitGesturePreview()` 仍按 `z1 = clamp(z0*s)`、`sEff = z1/z0`、`cx1 = cx0 - tx/(scale0*sEff)`、`cy1 = cy0 - ty/(scale0*sEff)` 提交 `boardView`，然后由 `renderBoardView()` 重写同一条等价 stage transform——**不清空 transform、不重绘 viewBox**，只移除 `.is-gesturing`。`clientToBoard()` 走 `boardEl.getScreenCTM().inverse()`，自动包含 stage 的 CSS transform，点击 / 端子命中零偏移。
 
-### 2.2 A-2：考场禁用导出 + `storage` 跨标签页同步
+### 2.2 A-2：前台手势只用 rAF，隐藏页面才用 16ms 定时器兜底
 
-- `renderModeUI()` 设 `btnExport.disabled = exam`（`btnExport` 与手机「更多」菜单 `mSlots.moreExport` 为同一节点），`title` 为「考场模式已禁用导出接线」；`exportWires()` 入口开头 `if (isExam()) { toast('考场模式已禁用导出接线', 'warn', 2800); return false; }`，脚本或快捷键绕过按钮也会被拦截；回学习模式后按钮恢复并还原 `title`。新增 `__elecSim.exportData()` 直接走该入口。
-- 新增 `stableStateKey(payload)`（忽略随秒变化的 `remainingSec`）、`persistStateIfChanged()`、`syncFromExternalState(raw)`、`onWindowStorage(e)`；`bindEvents()` 绑定 `window.addEventListener('storage', onWindowStorage)`；`hydrateState(rawArg)` 改为接受可选原始字符串并返回 boolean；`saveState()` 在 `suppressSave` 为真时跳过。
-- 同源其他标签页写入学习状态或变更考场会话时，本页重新载入该状态：作废本页原有考场态，同步模式 / 科目 / 线色 / 参考接线 / 两桶接线，并 toast「检测到其他标签页写入」；对方写入已交卷会话时本页立即同步锁定（`btn-submit` 禁用、合闸等操作被拦截、明细解锁）。仅当实质字段变化（如 deadlineAt 被钳制、超时自动交卷）才写回，避免多标签页互相回写形成事件回环；载入到无效 / 空数据时 `resetStateToDefaults()` 且不反向写回。
+- `scheduleGesturePreviewFrame()`：`document.hidden` 为假（前台可见）时只挂 `requestAnimationFrame(flushGesturePreviewFrame)`，不再同时挂 `setTimeout(16)`；仅 `document.hidden === true`（或环境无 rAF）时挂 16ms `setTimeout` 兜底；同一帧内多次 `pointermove` 合并为一次写入；`flushGesturePreviewFrame()` 清 `mode`。
 
-### 2.3 A-3：`getState().check` 未交卷脱敏 + `deadlineAt` 钳制
+### 2.3 A-3：帧内零冗余写入、缩放标签 1% 节流、预览态刷新「回到起点」
 
-- `getState()` 计算 `detailsLocked = isExam() && !examSession.submitted`，`check` 增加 `detailsLocked`；锁定时 `errors: []`、`duplicateWires: []`，保留 `score / stats / passed / summary` 等汇总；交卷后 `detailsLocked = false` 并返回真实明细。
-- `tickExam()`：当 `startedAt > 0 && durationSec > 0` 时，把非数或超过 `startedAt + durationSec * 1000` 的 `deadlineAt` 钳回上限；`rem = Math.min(durationSec, Math.max(0, Math.ceil((deadlineAt - now) / 1000)))`；发生钳制或剩余秒数变化时 `changed = true`（调用方据此刷新计时器 / 写回持久化）。
-- `restoreExamSession()`：先确定 `startedAt`，再 `deadlineAt = Math.min(deadlineAt, startedAt + durationSec * 1000)`，已交卷与未交卷分支的 `remainingSec` 均按钳制后的截止时间计算；`startedAt` 缺失时由 `deadlineAt - durationSec * 1000` 反推起点（不额外放大剩余时间）。
+- `applyGesturePreviewFrame()` 每帧只写 stage 的 `transform`；纯平移帧不调用 `updateZoomLabel()`；缩放百分比仅在 `|zCur - labelZ| / labelZ > 1%` 时更新（抬手提交时由 `renderBoardView()` 无条件写入最终值）。
+- `terminalScreenInfo(id)`：手势中按 `c + gp.fw/2 + gp.tx + scale0*gp.s*(t.x - gp.cx0)` 推算端子屏幕位置（与 stage transform 等价），静止按 `frameRect.left/top + fw/2 + s*(x - cx)`；`terminalInViewport()` 与 `refreshMobileCtxBack()` 均基于它；帧尾调用 `refreshMobileCtxBack()`，仅在按钮 hidden 状态变化时写 DOM，保证「回到起点」（`#m-ctx-back`）显隐使用最新 `(tx, ty, s)`。
 
-### 2.4 A-4：明示防作弊边界
+### 2.4 B-4：考场未交卷 `getState().fault / sim.warnings` 脱敏
 
-- `SPEC.md` §4 与 `REPORT.md` §8 明示：防作弊设计目标是「防止普通 UI 操作与脚本调用绕过」；本应用纯前端、无后端校验，**不防**清空或手改 `localStorage`、修改本机系统时间、更换浏览器 / 设备等本机级绕过，也不对离线成绩做可信背书。
+- `getState()` 复用未交卷锁定条件 `checkDetailsLocked = isExam() && !examSession.submitted`：锁定时 `fault` 仅返回 `{ label, trip }`（`label = state.fault.trip ? '短路跳闸' : '接线故障'`，清空 `message / wireIds / kinds / wirePairs / comps / terminals` 等定位与类型字段），`sim.warnings` 恒返回 `[]`；交卷后或学习模式恢复完整 `fault` 与 `warnings`（`{ type, comp, voltage, rated, message }`）。
 
-### 2.5 B-5：手机手势期间只写 GPU transform，不改 `viewBox`
+### 2.5 B-5：考场未交卷 `refRoutes()` 返回空
 
-- 新增 `frameRectCache { w, h, left, top }` 与 `refreshFrameMetrics()`；`computeBoardBase()`、`setMobileWorkView()`、`syncBoardView()` 使用缓存尺寸；`boardScale()` 改为 `frameRectCache.w / (boardBase.w / boardView.z)`（无效时回退 `lastRenderedScale` 或 1），不再调用 `getScreenCTM()`；`terminalInViewport()` 改为缓存尺寸 / 位置 + `boardScale()` + `boardView` 纯计算；`renderBoardView()` 路径内不调用 `getScreenCTM()` / `getBoundingClientRect()`。
-- 新增 `gesturePreview` 与 `beginGesturePreview / applyGesturePreviewFrame / flushGesturePreviewFrame / scheduleGesturePreviewFrame / cancelGesturePreviewFrame / previewPanByPx / previewZoomAt / commitGesturePreview`。单指平移 / 双指捏合期间只更新预览状态，用 rAF 合帧（并挂 16ms `setTimeout` 兜底，防后台标签页 / 隐藏 iframe 中 rAF 被节流）写 `#board.style.transform = 'translate3d(tx,ty,0) scale(s)'`，`#board` 的 `transform-origin: 50% 50%`，手势期间画布帧加 `.is-gesturing`（`will-change: transform`）；`viewBox` 与 `boardView.cx/cy/z` 保持不变。
-- 预览缩放：`zCur = z0 * s`、`f = z1 / zCur`，以画布帧中心为基准 `tx = f * tx + (1 - f) * ax`、`s = z1 / z0`（`ax/ay` 为锚点相对帧中心坐标）。抬手或手势取消时 `commitGesturePreview()` 计算 `z1 = clamp(z0 * s)`、`sEff = z1 / z0`、`scale1 = scale0 * sEff`、`cx = cx0 - tx / scale1`、`cy = cy0 - ty / scale1`（手机端再按内容区钳制取景中心），清 `transform / willChange / .is-gesturing` 后 `renderBoardView()` 一次性提交 `viewBox`。
-- 双指松一指继续沿用同一预览（`beginMobilePan` 仅在 `!gesturePreview.active` 时开始），不重置 `tx / ty / s`；桌面 wheel / pointermove、工具栏、`zoomAt / panBy` 仍走原 `zoomBoardAt / panBoardByPx`。
-- `__elecSim.gesturePreview()` 暴露 `{ active, gesturing, tx, ty, s, z, transform, willChange }`；`boardView().base` 增加 `x0, y0, x1, y1` 内容区边界供测试钳制中心。
+- `__elecSim.refRoutes()` 开头 `if (isExam() && !examSession.submitted) return [];`；学习模式与考场交卷后恢复正常返回（`{ id, points, fallback, from, to }`）。
 
-### 2.6 B-6：手机端关闭高开销滤镜 / 毛玻璃并暂停动画（`style.css`）
+### 2.6 接口与文档
 
-- `#board` 增加 `transform-origin: 50% 50%`。
-- 移动媒体查询末尾新增：`.top-shell` 背景改为 `rgba(251,252,253,.97)`、横屏 `.m-rail` 改为 `.96`；`.fault-banner, .m-more-menu, .m-rail, .side-backdrop, .m-task-sheet, .modal-backdrop, .ref-lightbox` 一律 `backdrop-filter: none` 并使用高不透明度纯色（`.side-backdrop` `.42`、`.m-task-sheet` `.46`、`.modal-backdrop` `.55`）；`.wire .wire-glow { filter: none }`（保留半透明宽描边发光）与 `#layer-components, #layer-components * { filter: none }`。
-- 手势期间：`.canvas-frame.is-gesturing #board { will-change: transform }`；`.canvas-frame.is-gesturing .wire .wire-glow, .pending-ring, .fault-ring { animation-play-state: paused }`，抬手移除 `.is-gesturing` 后恢复。
+- `__elecSim.gesturePreview()` 现在返回 `active, gesturing, tx, ty, s, z, scheduler, pendingRaf, pendingTimer, transform, stageTransform, boardTransform, willChange, viewBox`；`boardView()` 增加 `mobile` 与 `stageTransform`；`refRoutes()` 文档化未交卷返回 `[]`。
+- `SPEC.md` / `REPORT.md` 升级 v2.5。
 
-### 2.7 B-7：测试与文档同步
+### 2.7 测试与实测结果
 
-- `uitest.html`：[41][42] 改为新口径断言（手势期间读 `gesturePreview()` 验证预览状态与 `viewBox / boardView` 未变，抬手后验证 `transform === ''`、`viewBox` 更新、提交的 `cx/cy` 等于公式值（捏合按 `base.x0/y0/x1/y1` 钳制）、`z` 等于预览 z）；新增 [43] 手机端 GPU 降载计算样式断言（`.wire-glow` / 器件层 `filter: none`、顶栏 `backdrop-filter: none`、`.is-gesturing` 下 `pending-ring` 暂停且 `#board` `will-change: transform`、移除后恢复）；原 [43]–[59] 顺延为 [44]–[60]。
-- `selftest.html`：§8.12 追加 4 项 `deadlineAt` 防篡改纯逻辑；§8.13 追加 15 项异步 iframe 用例（多科作废 / 禁导出 / 脱敏 / `storage` 同步 / 远未来 deadline 刷新钳制写回）；旧夹具 `rExp` 的 `startedAt` 由 `t0 - 2000000` 改为 `t0 - 1805000` 以符合新钳制规则。
-- `SPEC.md` / `REPORT.md` 升级 v2.4。
+> 环境：本机无 Node / npm / bun；Chrome（`C:\Program Files\Google\Chrome\Application\chrome.exe`）headless 经本机 `python -m http.server 8791` 加载页面，读取结果 JSON（临时 runner / 详情脚本位于系统临时目录，不入库）。未执行 `node --check` 与 `.mjs` 离线脚本；所有改动 JS 均由 Chrome 实际加载执行。
 
-### 2.8 v2.4 自检与实测结果
+- `selftest.html`：实测 `total=246 passed=246 failed=0`（v2.4 基线 240 项 + v2.5 新增 6 项，均为 §8.13 异步 iframe 用例：学习 `refRoutes()` 非空 / 考场未交卷 `refRoutes()` 为空且 `pe-return` warning 脱敏为 `[]` / 交卷后恢复；相间短路未交卷 `fault` 仅 `{label:'短路跳闸', trip}` 且 `sim.warnings === []`、`refRoutes() === []`，交卷后恢复完整诊断；零地混接未交卷 `fault` 仅 `{label:'接线故障', trip:null}`，交卷后恢复真实 `label / message / wireIds`）。
+- `uitest.html`：实测 `total=60 passed=49 failed=11`。失败 11 项仍全部为旧三科桌面遗留（[01][02][03][06][23][24][27][28][29][30][31]，与 v2.3 / v2.4 基线一致，0 新失败）；通过 49 项 = 旧三科中仍通过 20 项 + [32]–[42] 手机端专项 11 项 + [43] 舞台常驻样式与 GPU 降载 1 项 + [44]–[46] 断点切换 3 项 + [47]–[52] 考场 UI 闭环 6 项 + [53]–[60] 考场防作弊 8 项。测试不新增 / 不重编号用例（保持 60 项）。
+- 测试适配：headless iframe 中 rAF 不可靠，`uitest.html` 在手机 iframe 内把 `requestAnimationFrame / cancelAnimationFrame` 改为 16ms 定时驱动，仍走应用真实 rAF 代码路径（不触碰应用 `document.hidden` 分支）；Chrome 把 `contain: layout style paint` 的计算值序列化为简写 `content`，断言用 `mContainOk()` 同时接受 `content` 或三词齐全。
+- `[41]` 实跑：390×844 视口、`scale0=0.7`、`z=3.589743589743589`；从 `PWR:L1` 起点向上平移 `panDy=-566`（`fh=708`），`preview1: tx=0, ty=-471.67`、`transform = translate3d(-141px, -179.27px, 0px) scale(0.7)`，`sched1: scheduler='raf', pendingRaf=true, pendingTimer=false`，`boardTransform=''`，`viewBox` 恒为 `0 0 2000 1728`，`MutationObserver` 记录 `viewBox` 变更 0 次；抬手后 `cx/cy` 提交为 `(480, 761.8095)` 与公式值一致，stage transform 保持为 `translate3d(-141px, -179.27px, 0px) scale(0.7)`；「回到起点」序列 `[隐藏, 手势中显示, 抬手后显示, 重新对准后隐藏]`；重新对准 `PWR:L1` 后 `clientToBoard` 得 `(480.000008, 87.999988)`（真值 `(480, 88)`），`hitTest` 最近候选为 `PWR:L1`（距离 0）；stage 计算样式在平移前 / 手势中 / 抬手后均 `will-change: transform`、`contain: content`、`transform-origin: 0px 0px`。
+- `[42]` 实跑：`z0=3.589743589743589` 捏合预览至 `z=6`（上限）、`s=1.6714`、`transform = translate3d(-266.38px, 272.41px, 0px) scale(1.17)`，`pinchSched: scheduler='raf', pendingRaf=true, pendingTimer=false`；双指松一指后预览保持、`z` 提交前不变；抬手后 `z=6`、`cx/cy = (394.3384, 69.7338)` 与按 `base.x0/y0/x1/y1` 钳制后的公式值一致、缩放标签 `600%`、`viewBox` 变更 0 次。
+- `[43]` 实跑：`.wire-glow` 与 `#layer-components` 的 `filter` 均为 `none`，`.top-shell` 的 `backdrop-filter` 为 `none`；`#canvas-stage` 在静止 / `.is-gesturing` 中 / 移除后 `will-change` 恒为 `transform`、`contain` 计算值为 `content`、`transform-origin: 0px 0px`；`#board` `will-change` 恒为 `auto`；`pending-ring` 的 `animation-play-state` 为 `running → paused → running`；`viewBox` 变更 0 次。
+- v2.4 历史基线：`selftest` 240/240、`uitest` 60 项 49 通过 / 11 历史失败，详见 §2.8。
 
-> 环境：本机无 Node / npm / bun；Chrome（`C:\Program Files\Google\Chrome\Application\chrome.exe`）headless 经本机 `python -m http.server 8791` 加载页面，`--headless=new --virtual-time-budget=N --dump-dom` 读取结果 JSON（临时 runner 脚本位于系统临时目录，不入库）。未执行 `node --check` 与 `.mjs` 离线脚本；所有改动 JS 均由 Chrome 实际加载执行。
+### 2.8 v2.4 历史修复摘要（上一轮，仍然有效）
 
-- `selftest.html`：实测 `total=240 passed=240 failed=0`（v2.3 基线 221 项 + v2.4 新增 19 项：4 项防篡改纯逻辑 + 15 项异步 iframe 用例）。
-- `uitest.html`：实测 `total=60 passed=49 failed=11`。失败 11 项仍全部为旧三科桌面遗留（[01][02][03][06][23][24][27][28][29][30][31]，与 v2.3 基线一致，0 新失败）。通过 49 项 = 旧三科中仍通过 20 项 + 手机端专项 [32]–[42] 11 项 + 新增 [43] GPU 降载 1 项 + 断点切换 [44]–[46] 3 项 + 考场 UI 闭环 [47]–[52] 6 项 + 考场防作弊 [53]–[60] 8 项，全部通过。
-- `[41]` 实跑：预览 `tx=-45, ty=-35`，`transform=translate3d(-45px, -35px, 0) scale(1)`（小数点可能随版本略有差异），提交 `cx=544.2857, cy=162` 与 `cx0 - tx/scale0`（`scale0=0.7`）一致，`z` 不变；手势期间 `viewBox` 与 `cx/cy` 未变，抬手后 `transform === ''`、`gesturing === false`。
-- `[42]` 实跑：捏合预览放大至 `z=6`（上限），提交 `cx=458.624` 等于公式值，`cy` 公式值 `-2.5458` 被手机端 `clampBoardCenter` 钳到内容区（测试按 `base.y0` 钳制后比对）；双指松一指后预览保持、最终抬手一次性提交。
-- `[43]` 实跑：`.wire-glow` 与 `#layer-components` 的 `filter` 均为 `none`，`.top-shell` 的 `backdrop-filter` 为 `none`；未加 `.is-gesturing` 时 `#board` `will-change: auto`、`pending-ring` `animation-play-state: running`，加上后分别为 `transform` 与 `paused`，移除后恢复。
-- headless iframe 中 rAF 在 90000 virtual-time budget 下可能不触发；`scheduleGesturePreviewFrame` 采用 rAF + 16ms `setTimeout` 双通道（先到者执行并取消另一路），这是 `[41][42]` 在无渲染帧环境也能稳定通过的关键，生产浏览器中 rAF 正常触发时每帧至多写一次 transform。
-- v2.3 历史基线：`selftest` 221/221、`uitest` 59 项 48 通过 / 11 失败、临时探针 30/30（已删除），详见 §4。
+- **A-1 跨科作废**：任一科存在活跃或已交卷考场会话时，切学习先弹确认框；确认后遍历全部 `TASKS` 结束并移除每一科的 `examSessions`、清空全部 `examWiresByTask` 与考场撤销 / 重做栈，学习桶与学习历史保留。
+- **A-2 禁导出 + `storage` 同步**：考场模式禁用导出（按钮置灰 + `exportWires` 入口拦截 + `__elecSim.exportData()` 走同一入口）；监听 `storage` 事件同步其他标签页写入，稳定键比较避免事件回环。
+- **A-3 `getState().check` 脱敏 + `deadlineAt` 钳制**：未交卷时 `check.errors / duplicateWires` 为空且 `detailsLocked = true`；`tickExam / restoreExamSession` 把 `deadlineAt` 钳制在不超过 `startedAt + durationSec*1000`，刷新载入被改到远未来的截止时间时钳回并写回。
+- **A-4 防作弊边界**：文档明示纯前端防作弊只防普通 UI 操作与脚本调用绕过，不防清空 / 手改 `localStorage`、改系统时间、换浏览器 / 设备。
+- **B-5 / B-6 手机手势预览与 GPU 降载（v2.5 已升级为外层 stage）**：v2.4 在 `#board` 上做临时 transform 与 `will-change`、rAF + 16ms 双通道、抬手清 transform 并重绘 `viewBox`；关闭 `.wire-glow` / 器件 `filter` 与浮层 `backdrop-filter`、`.is-gesturing` 暂停脉冲 / 故障环动画的降载规则继续有效。
+- **B-7 测试与文档**：`selftest` 240 项、`uitest` 60 项；[41][42] 首次改为 GPU 预览口径、新增 [43] GPU 降载计算样式。
 
 ## 3. v2.3 历史修复（上一轮，仍然有效；堵死考场 5 条作弊绕过路径）
 
@@ -113,7 +110,7 @@
 - `selftest.html`：import 增加 `serializeExamSession / restoreExamSession`；新增 §8.12 持久化纯逻辑 10 项与 §8.13 异步 iframe（真实加载 `index.html`）防作弊 DOM 实测 24 项；发布逻辑改为同步 + 异步用例全部完成后统一写 `#out` 与 `window.__TEST_RESULT__`，异步段结束恢复运行前的 localStorage 状态。
 - `SPEC.md` 升级 v2.3（§1 持久化 / 不持久化、§4 双模式考场规则、§8 接口、§9 数据模型、§10 文件表、§11 自检口径）；`REPORT.md` 更新为本文件。
 
-## 4. v2.3 历史自检与实测结果（上一轮基线；v2.4 实测见 §2.8）
+## 4. v2.3 历史自检与实测结果（上一轮基线；v2.5 实测见 §2.7，v2.4 历史摘要见 §2.8）
 
 > 环境说明：本机无 Node / npm / bun，全部浏览器验证使用 Chrome（`C:\Program Files\Google\Chrome\Application\chrome.exe`）headless：`--headless=new --virtual-time-budget=N --dump-dom` 加载 `selftest.html` / `uitest.html` / 临时探针页（经本机 `python -m http.server 8791` 静态服务），读取结果 JSON。因此本轮未执行 `node --check` 与 `.mjs` 离线回归脚本；所有改动 JS 均由 Chrome 实际加载执行。
 
@@ -139,9 +136,9 @@
 - 探针 `_probe_ac.html` 放在 `electrician-sim/` 下临时运行，真实加载 `index.html`（可见 iframe，`__elecSim` + DOM 交互），覆盖 A1–A6（学习/考场独立桶、导入按钮与双重入口拦截）、B1–B8（分科会话、切科再切回恢复 `checksUsed / deadlineAt`、已交卷锁定不串科）、C1–C6（localStorage 写入、刷新恢复、过期自动超时交卷并锁定）、D1–D3（重新开始清线清栈且不影响学习桶）、E1–E7（切学习确认框取消/作废、已交卷切学习确认、作废后重进）。运行后已删除，不随仓库提交。
 - 实测输出：`total=30 passed=30 failed=0`。
 
-### 4.4 离线回归与历史基线（未在 v2.4 重跑，作为基线留存）
+### 4.4 离线回归与历史基线（未在 v2.4 / v2.5 重跑，作为基线留存）
 
-- `.mjs` 离线回归（`func-check` 65/65、`data-check` 5 科 clean / 100 分、`smoke1/2/3`）与 `node --check` 为 v2.1/v2.2 基线数据，本轮环境无 Node 未重跑；`exam-session.js` 在 v2.3 当时除新增的两个持久化纯函数外逻辑未改，由 `selftest.html` 全量 221 项覆盖（v2.4 的 `deadlineAt` 钳制改动见 §2.3，由 240 项覆盖）。
+- `.mjs` 离线回归（`func-check` 65/65、`data-check` 5 科 clean / 100 分、`smoke1/2/3`）与 `node --check` 为 v2.1/v2.2 基线数据，本轮环境无 Node 未重跑；`exam-session.js` 在 v2.3 当时除新增的两个持久化纯函数外逻辑未改，由 `selftest.html` 全量 221 项覆盖（v2.4 的 `deadlineAt` 钳制改动见 §2.8，由 246 项全量覆盖）。
 - v2.2 的过压烧毁态（§8.10 3 项）、手机端同步修复、断点切换回归等结论仍然有效，相关用例继续通过。
 
 ## 5. 既有功能摘要（v2.3 及更早，保持不变）
@@ -151,19 +148,19 @@
 - **手机端同步（v2.2）**：`syncMobileLayout()` 搬迁后立即 `renderMobileCtx / renderMobileBadges`；跨断点统一 `syncBoardView(true)`（进手机回工作倍率，离手机复位 100%）。
 - **v2.1 及更早**：画布缩放平移、侧栏折叠、考场防泄题（`.train-only-hint` 隐藏、中性区名、非跳闸故障中性横幅与检查前不落红圈）、N-PE 检测、K31-05 双吸合竞态、电压等级与 PE 回线诊断、线色加权、重复并联、严格上下文、Toast 队列优先级与去重、参考原理图页签与灯箱。
 
-## 6. 文件清单（v2.4 本轮改动）
+## 6. 文件清单（v2.5 本轮改动）
 
 | 文件 | 改动 |
 | --- | --- |
-| `exam-session.js` | `tickExam` / `restoreExamSession` 对 `deadlineAt` 钳制（非数或超过 `startedAt + durationSec * 1000` 一律钳回上限，`startedAt` 缺失时由 `deadlineAt - durationSec * 1000` 反推起点）；`tickExam.changed` 计入钳制 |
-| `app.js` | **A**：`openVoidExamConfirm / voidExamAndGoLearning` 改为遍历全部 `TASKS` 跨科作废并持久化；`renderModeUI` 禁导出 + `exportWires` 入口拦截 + `__elecSim.exportData`；`getState().check.detailsLocked` 未交卷脱敏；`stableStateKey / persistStateIfChanged / syncFromExternalState / onWindowStorage / suppressSave`、`hydrateState(rawArg)` 返回值与 `storage` 监听。**B**：`frameRectCache / refreshFrameMetrics`，`boardScale()` / `terminalInViewport()` 纯计算、`renderBoardView()` 路径去除 `getScreenCTM()` / `getBoundingClientRect()`；`gesturePreview` 全套预览 / 提交函数（rAF + 16ms 兜底）与触控接入；`__elecSim.gesturePreview`、`boardView().base.x0/y0/x1/y1` |
-| `style.css` | `#board` 增加 `transform-origin: 50% 50%`；移动媒体查询内关闭 `.wire-glow` 与器件 `filter`、顶栏 / 情境条 / 拇指条 / 抽屉 / 弹窗 / 灯箱 `backdrop-filter` 并改高不透明度纯色；`.is-gesturing` 下 `#board` 加 `will-change: transform` 并暂停 `livePulse` / `pending-ring` / `fault-ring` 动画 |
-| `selftest.html` | §8.12 新增 4 项 `deadlineAt` 防篡改纯逻辑 + §8.13 新增 15 项异步 iframe 防作弊补漏用例（221 → 240 项）；旧夹具 `rExp` 的 `startedAt` 改为 `t0 - 1805000` |
-| `uitest.html` | [41][42] 改为 GPU 预览新口径断言；新增 [43] 手机端 GPU 降载计算样式断言；原 [43]–[59] 顺延为 [44]–[60]（59 → 60 项） |
-| `SPEC.md` | 升级 v2.4：§3 手机手势预览 / GPU 降载、§4 跨科作废 / 禁导出 / 脱敏 / 防篡改 / storage 同步 / 防作弊边界、§8 接口、§10 文件表、§11 240 项 / 60 项自检口径 |
-| `REPORT.md` | 更新为 v2.4 验收报告 |
+| `index.html` | `.canvas-inner` 增加 `id="canvas-stage"`，作为手机端承接常驻 GPU transform 的外层舞台 |
+| `style.css` | 移动媒体查询：`.canvas-scroll { position: relative; … }`；`.canvas-inner`（stage）改为 absolute 0,0、`display:block; transform-origin:0 0; will-change:transform; contain:layout style paint`（常驻）；移除 `.is-gesturing #board { will-change: transform }`，保留 `.is-gesturing` 下暂停 `.wire-glow / .pending-ring / .fault-ring` 动画；其余 GPU 降载规则不变 |
+| `app.js` | **A**：`stageEl / mobileStageScale / mobileStageTransform`；`renderBoardView()` 手机端固定 viewBox + 只写 stage（相等不写）/ 桌面端恢复 viewBox 并清 stage；`gesturePreview.labelZ / mode`；`gesturePreviewStageTransform`；`applyGesturePreviewFrame` 只写 stage、>1% 才更新缩放标签、帧尾 `refreshMobileCtxBack()`；`scheduleGesturePreviewFrame` 前台仅 rAF、仅 `document.hidden` 用 16ms 定时器；`commitGesturePreview` 不清 transform，由 `renderBoardView()` 重写等价 stage；`terminalScreenInfo` 支持预览态推算、`refreshMobileCtxBack` 仅在显隐变化时写 DOM。**B**：`getState()` 未交卷 `fault` 仅 `{label, trip}`、`sim.warnings` 为 `[]`；`refRoutes()` 未交卷返回 `[]`；`__elecSim.gesturePreview / boardView` 新字段 |
+| `selftest.html` | §8.13 新增 6 项 v2.5 脱敏用例（240 → 246 项）：学习 / 考场未交卷 / 交卷后 `refRoutes()`、`pe-return` warning 脱敏与恢复、相间短路 `fault` 中性摘要（`短路跳闸`）与恢复、零地混接 `fault` 中性摘要（`接线故障`）与恢复 |
+| `uitest.html` | [41][42] 改为 v2.5 新口径（stage rAF 调度、`transform === stageTransform`、`boardTransform === ''`、固定 viewBox、`MutationObserver` 0 变更、抬手保留 transform、`clientToBoard / hitTest` 0 偏移、「回到起点」序列、缩放标签一致）；[43] 断言 stage 常驻 `will-change / contain / transform-origin` 且 `#board will-change: auto`；新增 `mCss / mFindBlank / mContainOk` 辅助与 iframe 内 rAF 定时驱动；不增删 / 不重编号用例（保持 60 项） |
+| `SPEC.md` | 升级 v2.5：§3 外层舞台架构 / rAF 单通道 / 1% 标签节流 / 预览态「回到起点」、§4 未交卷 `fault / warnings / refRoutes()` 脱敏、§8 接口、§10 文件表、§11 246 项 / 60 项自检口径 |
+| `REPORT.md` | 更新为 v2.5 验收报告 |
 
-本轮不涉及：`index.html`、`sim-engine.js`、`tasks.js`、`router.js`、`layouts.js`、`extra-layouts.js`、`components.js`、`ref-*.js`、`.gitignore`。
+本轮不涉及：`sim-engine.js`、`tasks.js`、`router.js`、`layouts.js`、`extra-layouts.js`、`components.js`、`exam-session.js`、`ref-*.js`、`.gitignore`。
 
 ## 7. 提交记录
 
@@ -177,16 +174,16 @@
 | `b75049d` | v2.1 收尾：修复 `toast()` 优先级淘汰漏洞、核对四项清单、同步 `SPEC.md` / `REPORT.md` 至 v2.1 |
 | `8d1ef49` | v2.2：P0 考场防试错闭环（按科目倒计时/自动交卷/检查 1 次/交卷前锁定明细/交卷后锁定与重新开始）、P1 220V 负载过压烧毁态、P1 手机端情境条计数同步与离手机缩放复位；自检 187/187、uitest 新增 9 项全过；同步 `SPEC.md` / `REPORT.md` 至 v2.2 |
 | `53f9040` | v2.3：堵死考场 5 条作弊绕过路径——学习/考场独立接线桶、切学习确认作废并清线、重考清空接线与撤销栈、考场禁用导入（按钮 + 双入口）、分科考场会话与切科恢复、考场会话与接线持久化（刷新恢复 / 过期自动交卷）、切科不再被已交卷拦截；`selftest` 221/221、`uitest` 59 项 48 过 11 历史败（0 新失败）；同步 `SPEC.md` / `REPORT.md` 至 v2.3 |
-| 本次提交 | v2.4：Part A 考场防作弊补漏 4 处——切学习跨科作废全部未结束考场会话与考场接线、考场禁用导出（按钮 + 入口）与 `storage` 跨标签页同步、未交卷 `getState().check` 脱敏与 `deadlineAt` 钳制防篡改、文档明示纯前端防作弊边界；Part B 手机端低帧率专项——手势期间不改 `viewBox` 只用 rAF 合帧写 GPU transform（16ms 兜底）并抬手一次性提交、`boardScale()` / `terminalInViewport()` 纯计算、移动端关闭 `.wire-glow` / 器件 filter 与各浮层 backdrop-filter、手势期间暂停脉冲 / 故障环动画；`selftest` 240/240、`uitest` 60 项 49 过 11 历史败（0 新失败）；同步 `SPEC.md` / `REPORT.md` 至 v2.4 |
+| 本次提交 | v2.5：Part A 手机端画布变换升级为外层 `#canvas-stage` 常驻 GPU transform——`#board` 固定完整 viewBox 与像素尺寸不再在手机端改 viewBox，平移 / 缩放 / 抬手只写 stage transform、抬手保留 transform 提交、桌面保持 viewBox 并清 stage；前台仅 rAF 单通道（仅 `document.hidden` 时 16ms 定时器兜底）、每帧只写 transform、纯平移不更新缩放标签（>1% 才更新）、预览态按最新 `(tx, ty, s)` 刷新「回到起点」显隐；Part B 控制台泄题面脱敏——考场未交卷 `getState().fault` 仅中性摘要 `{label, trip}`、`sim.warnings` 为 `[]`、`refRoutes()` 返回 `[]`，交卷后 / 学习模式恢复；`selftest` 246/246、`uitest` 60 项 49 过 11 历史败（0 新失败）；同步 `SPEC.md` / `REPORT.md` 至 v2.5 |
 
 ## 8. 遗留项与已知限制
 
-- **`uitest.html` [01]–[31]**：旧三科（1760×1000 画布、旧文案与科目顺序）桌面遗留用例仍失败 11 项（[01][02][03][06][23][24][27][28][29][30][31]），本轮未重写其主体，不得作为当前验收依据；手机专项 [32]–[42]、[43] GPU 降载、断点切换 [44]–[46]、考场 UI [47]–[52] 与考场防作弊 [53]–[60] 全部通过，可作回归依据。其中旧版考场段（原约 445–490 行）断言已按新口径更新，但其前旧用例仍会中途抛错跳过该段。
-- **防作弊边界（A-4，重要）**：v2.4 的跨科作废、禁导出、未交卷 `getState().check` 脱敏、`deadlineAt` 钳制、`storage` 跨标签页同步，目标都是「防止普通 UI 操作与脚本调用绕过」；本应用纯前端、没有任何后端校验，**不防**清空或手改 `localStorage`（清空全部站点数据后重进即全新一场）、修改本机系统时间或更换浏览器 / 设备等本机级绕过，离线成绩不具备可信背书。`getState().check` 脱敏只约束默认接口返回，不等于对评分数据加密。
+- **`uitest.html` [01]–[31]**：旧三科（1760×1000 画布、旧文案与科目顺序）桌面遗留用例仍失败 11 项（[01][02][03][06][23][24][27][28][29][30][31]），本轮未重写其主体，不得作为当前验收依据；手机专项 [32]–[42]、[43] 舞台常驻样式与 GPU 降载、断点切换 [44]–[46]、考场 UI [47]–[52] 与考场防作弊 [53]–[60] 全部通过，可作回归依据。其中旧版考场段（原约 445–490 行）断言已按新口径更新，但其前旧用例仍会中途抛错跳过该段。
+- **防作弊边界（A-4，重要）**：v2.4 的跨科作废、禁导出、未交卷 `getState().check` 脱敏、`deadlineAt` 钳制、`storage` 跨标签页同步，以及 v2.5 的未交卷 `getState().fault / sim.warnings` 脱敏与 `refRoutes()` 返回空，目标都是「防止普通 UI 操作与脚本调用绕过」；本应用纯前端、没有任何后端校验，**不防**清空或手改 `localStorage`（清空全部站点数据后重进即全新一场）、修改本机系统时间或更换浏览器 / 设备等本机级绕过，离线成绩不具备可信背书。上述脱敏只约束默认接口返回，不等于对评分 / 参考数据加密，也不阻止直接阅读页面脚本与 DOM。
 - **时钟基准**：考场截止时间以 `Date.now()` 绝对时间为准。`deadlineAt` 钳制只把截止时间限制在 `[startedAt, startedAt + durationSec*1000]` 内并保证单次剩余秒数不超过规定时长，未引入单调时钟 / 服务端时间，因此修改本机系统时间仍可能让倒计时变慢或延后超时触发。
 - **过压烧毁的界面复现**：与 v2.2 相同，内置 5 科布局无法在界面里自然制造 220V 负载承受 380V 的场景；引擎状态与文案由 `selftest.html` §8.10 覆盖，`data-burned` 渲染路径与过压中性横幅未做端到端 DOM 实测。
-- **浏览器自动化环境**：无 Node，`node --check` 与 `.mjs` 离线回归脚本本轮未重跑（见 §4.4）；iframe 尺寸切换类用例通过直接派发 `resize` 事件驱动；手势预览用例在 headless 虚拟时间下依赖 rAF + 16ms `setTimeout` 双通道兜底。
-- **手机端手势 / 性能**：仅验证到 390×844 模拟视口内的 PointerEvent 状态机与计算样式，**未在真机 / 低端手机上实测帧率或掉帧**；rAF 合帧 + GPU transform、关闭滤镜 / 毛玻璃、手势暂停动画属于按原理降载，实际提升幅度需真机确认。软键盘、安全区与系统手势冲突同样未在真机验证。
+- **浏览器自动化环境**：无 Node，`node --check` 与 `.mjs` 离线回归脚本本轮未重跑（见 §4.4）；iframe 尺寸切换类用例通过直接派发 `resize` 事件驱动；手势预览用例在 headless 虚拟时间下由测试把 iframe 内的 `requestAnimationFrame` 改为 16ms 定时驱动（应用代码前台只用 rAF，仅 `document.hidden` 时用定时器兜底，该隐藏分支未做自动化覆盖）；`contain: layout style paint` 在 Chrome 计算样式中序列化为 `content`。
+- **手机端手势 / 性能**：仅验证到 390×844 模拟视口内的 PointerEvent 状态机、stage transform 与计算样式，**未在真机 / 低端手机上实测帧率或掉帧，是否达到真 60 / 120 FPS 未经实测**；外层 `#canvas-stage` 常驻 GPU transform（手势全程不重绘 `viewBox`）+ 前台 rAF 单通道 + 关闭滤镜 / 毛玻璃 + 手势暂停动画属于按原理降载，实际提升幅度需真机确认。软键盘、安全区与系统手势冲突同样未在真机验证。
 - **`jpg/` 与 `artifacts/`**：`artifacts/` 已被忽略不入库；`jpg/` 为早期素材，未纳入本轮改动，提交时不要误加。
 - **K31-05 竞态复现**：真正双吸合竞态需“QF1 断开时同时按住 SB1+SB2、再合 QF1”；顺序按压属于正常互锁，不报竞态。
 - **其他设计行为**：考场非跳闸故障红圈检查前不显示；≤1100px 单列布局下普通滚轮用于页面滚动，画布缩放需 Ctrl + 滚轮 / 捏合或工具栏按钮；页面加载、切科目、切模式时器件复位到安全断电状态。

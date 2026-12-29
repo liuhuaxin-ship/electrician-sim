@@ -622,6 +622,24 @@
         await sleep(hold == null ? 40 : hold);
         mFire('pointerup', pt.x, pt.y, pid, 0);
       };
+      // v2.5：前台手势只用 rAF（不再挂 setTimeout 兜底）；headless 虚拟时间下 iframe 的 rAF 可能不触发，
+      // 这里把 iframe 内的 rAF 改为 16ms 定时驱动，仍走真实 rAF 代码路径（不触碰应用的 setTimeout 兜底分支）
+      const mCss = mW.getComputedStyle.bind(mW);
+      let mRafFired = 0;
+      mW.requestAnimationFrame = (cb) => mW.setTimeout(() => { mRafFired++; cb(mW.performance.now()); }, 16);
+      mW.cancelAnimationFrame = (id) => mW.clearTimeout(id);
+      const mFindBlank = () => {
+        const fr = mD.getElementById('canvas-frame').getBoundingClientRect();
+        for (let iy = 0.08; iy < 0.72; iy += 0.06) {
+          for (let ix = 0.08; ix < 0.52; ix += 0.06) {
+            const x = Math.round((fr.left + fr.width * ix) * 10) / 10, y = Math.round((fr.top + fr.height * iy) * 10) / 10;
+            const h = mApi.hitTest(x, y);
+            if (h.cands.length || h.wire) continue;
+            if (mD.elementFromPoint(x, y) === mBoard) return { x: x, y: y };
+          }
+        }
+        return null;
+      };
 
       // ① 手机布局与主界面骨架
       const mDock = mD.getElementById('mobile-dock').getBoundingClientRect();
@@ -729,50 +747,88 @@
       mD.getElementById('m-ctx-cancel').click();
       await sleep(60);
 
-      // ⑤ 单指平移与双指捏合
+      // ⑤ 单指平移与双指捏合（v2.5：手机端平移 / 缩放只驱动外层 #canvas-stage 常驻 transform，全程 #board viewBox 变更次数 = 0）
       const mFr = mD.getElementById('canvas-frame').getBoundingClientRect();
-      let mBlank = null;
-      for (let iy = 0.08; iy < 0.72 && !mBlank; iy += 0.06) {
-        for (let ix = 0.08; ix < 0.52; ix += 0.06) {
-          const x = Math.round((mFr.left + mFr.width * ix) * 10) / 10, y = Math.round((mFr.top + mFr.height * iy) * 10) / 10;
-          const h = mApi.hitTest(x, y);
-          if (h.cands.length || h.wire) continue;
-          if (mD.elementFromPoint(x, y) === mBoard) { mBlank = { x: x, y: y }; break; }
-        }
-      }
+      const mStage = mD.getElementById('canvas-stage');
+      const mFixedVb = '0 0 ' + mState().board.width + ' ' + mState().board.height;
+      const mViewBoxLog = [];
+      const mViewObs = new mW.MutationObserver((muts) => { muts.forEach(() => mViewBoxLog.push(mBoard.getAttribute('viewBox'))); });
+      mViewObs.observe(mBoard, { attributes: true, attributeFilter: ['viewBox'] });
+      const mStageStyles = () => { const cs = mCss(mStage); return { willChange: cs.willChange, contain: cs.contain, origin: cs.transformOrigin, transform: cs.transform }; };
+      // Chrome 把 contain: layout style paint 计算值序列化为简写 content（= layout paint style）
+      const mContainOk = (c) => c === 'content' || (/layout/.test(c) && /style/.test(c) && /paint/.test(c));
+      const mStageConst = (s) => s.willChange === 'transform' && mContainOk(s.contain) && s.origin === '0px 0px';
+      const mStageS0 = mStageStyles();
+      // 先把 PWR:L1 设为起点并对准视口中心：「回到起点」按钮隐藏（端子已在视口内）
+      mApi.clickTerminal('PWR:L1');
+      await sleep(70);
+      mApi.centerOnTerminal('PWR:L1');
+      await sleep(70);
+      const mBack0 = mApi.mobileCtx();
+      const mTermL1 = mApi.terminals['PWR:L1'];
+      const mBlank = mFindBlank();
       if (!mBlank) throw new Error('找不到可用于平移的空白画布点');
       const mView0 = mApi.boardView();
       const mScale0 = mApi.boardScale();
       mFire('pointerdown', mBlank.x, mBlank.y, 11, 1);
       await sleep(20);
-      let mModeDuring = '';
+      let mModeDuring = '', mSched1 = null;
+      const mPanDy = -Math.round(mFr.height * 0.8);
       for (let i = 1; i <= 6; i++) {
-        mFire('pointermove', mBlank.x - i * 9, mBlank.y - i * 7, 11, 1);
+        mFire('pointermove', mBlank.x, mBlank.y + mPanDy * i / 6, 11, 1);
+        if (i === 2) mSched1 = mApi.gesturePreview();
+        if (i === 3) { await sleep(18); mModeDuring = mApi.touchState().mode; }
         await sleep(18);
-        if (i === 3) mModeDuring = mApi.touchState().mode;
       }
+      await sleep(40);
       const mView1 = mApi.boardView();
       const mPreview1 = mApi.gesturePreview();
       const mPanState = mApi.touchState();
-      mFire('pointerup', mBlank.x - 54, mBlank.y - 42, 11, 0);
-      await sleep(70);
+      const mCtxDuring = mApi.mobileCtx();
+      const mStageS1 = mStageStyles();
+      mFire('pointerup', mBlank.x, mBlank.y + mPanDy, 11, 0);
+      await sleep(80);
       const mView2 = mApi.boardView();
       const mPreview2 = mApi.gesturePreview();
-      const mCxWant = mView0.cx - mPreview1.tx / mScale0, mCyWant = mView0.cy - mPreview1.ty / mScale0;
-      check('手机端：单指拖动期间 rAF 合帧更新 GPU transform（不改 viewBox），抬手一次性提交平移并清除 transform',
+      const mCtxAfterPan = mApi.mobileCtx();
+      const mStageS2 = mStageStyles();
+      // 提交后取景中心按内容区 [x0,x1]×[y0,y1] 钳制：期望值与实现同口径
+      const mCxWant = Math.max(mView0.base.x0, Math.min(mView0.base.x1, mView0.cx - mPreview1.tx / mScale0));
+      const mCyWant = Math.max(mView0.base.y0, Math.min(mView0.base.y1, mView0.cy - mPreview1.ty / mScale0));
+      // 平移提交后重新对准 PWR:L1：按钮恢复隐藏；未对准时端子已在视口外 → 按钮显示
+      mApi.centerOnTerminal('PWR:L1');
+      await sleep(70);
+      const mCtxRecentered = mApi.mobileCtx();
+      const mTermPt = mTermCenter('PWR:L1');
+      const mTermBoard = mApi.clientToBoard(mTermPt.x, mTermPt.y);
+      const mTermHit = mApi.hitTest(mTermPt.x, mTermPt.y);
+      check('手机端：单指拖动只更新外层 #canvas-stage 的 rAF transform（全程 viewBox 0 变更），抬手保留 transform 提交平移；「回到起点」随最新视口刷新且端子命中 0 偏移',
         mModeDuring === 'pan' && mPanState.mode === 'pan' && mPanState.pointers === 1 &&
-        mPreview1.active === true && mPreview1.gesturing === true && /translate3d\(-?\d/.test(mPreview1.transform) && /scale\(/.test(mPreview1.transform) &&
-        Math.abs(mPreview1.tx) > 1 && Math.abs(mPreview1.ty) > 1 &&
-        mView1.viewBox === mView0.viewBox && Math.abs(mView1.cx - mView0.cx) < 0.001 && Math.abs(mView1.cy - mView0.cy) < 0.001 &&
-        mPreview2.active === false && mPreview2.gesturing === false && mPreview2.transform === '' &&
-        Math.abs(mView2.cx - mCxWant) < 0.05 && Math.abs(mView2.cy - mCyWant) < 0.05 && Math.abs(mView2.z - mView0.z) < 0.001 && mView2.viewBox !== mView0.viewBox &&
-        mApi.touchState().mode === 'idle' && mApi.touchState().pointers === 0 && mState().pendingTerminal == null,
-        JSON.stringify({ blank: mBlank, modeAt3: mModeDuring, panState: mPanState, scale0: mScale0, preview1: mPreview1, preview2: mPreview2, v0: { cx: mView0.cx, cy: mView0.cy, vb: mView0.viewBox }, v1: { cx: mView1.cx, cy: mView1.cy, vb: mView1.viewBox }, v2: { cx: mView2.cx, cy: mView2.cy, vb: mView2.viewBox }, want: { cx: mCxWant, cy: mCyWant }, touch: mApi.touchState() }));
+        !!mSched1 && mSched1.scheduler === 'raf' && mSched1.pendingRaf === true && mSched1.pendingTimer === false &&
+        mPreview1.active === true && mPreview1.gesturing === true && mPreview1.pendingTimer === false &&
+        /translate3d\(-?\d/.test(mPreview1.transform) && /scale\(/.test(mPreview1.transform) &&
+        mPreview1.boardTransform === '' && mPreview1.transform === mView1.stageTransform &&
+        Math.abs(mPreview1.ty) > 1 && Math.abs(mPreview1.tx) < 0.001 &&
+        mView1.viewBox === mFixedVb && Math.abs(mView1.cx - mView0.cx) < 0.001 && Math.abs(mView1.cy - mView0.cy) < 0.001 &&
+        mCtxDuring.shown === true && mCtxDuring.back === true &&
+        mPreview2.active === false && mPreview2.gesturing === false && /translate3d\(-?\d/.test(mPreview2.transform) && mPreview2.transform === mView2.stageTransform && mPreview2.boardTransform === '' &&
+        Math.abs(mView2.cx - mCxWant) < 0.05 && Math.abs(mView2.cy - mCyWant) < 0.05 && Math.abs(mView2.z - mView0.z) < 0.001 && mView2.viewBox === mFixedVb &&
+        mCtxAfterPan.back === true &&
+        mView0.viewBox === mFixedVb && mBack0.shown === true && mBack0.back === false && mCtxRecentered.back === false &&
+        mStageConst(mStageS0) && mStageConst(mStageS1) && mStageConst(mStageS2) &&
+        !!mTermBoard && Math.abs(mTermBoard.x - mTermL1.x) < 0.6 && Math.abs(mTermBoard.y - mTermL1.y) < 0.6 &&
+        mTermHit.cands.length > 0 && mTermHit.cands[0].id === 'PWR:L1' && mViewBoxLog.length === 0 &&
+        mApi.touchState().mode === 'idle' && mApi.touchState().pointers === 0,
+        JSON.stringify({ blank: mBlank, panDy: mPanDy, modeAt3: mModeDuring, sched1: mSched1, panState: mPanState, scale0: mScale0, preview1: mPreview1, preview2: mPreview2, v0: { cx: mView0.cx, cy: mView0.cy, vb: mView0.viewBox, st: mView0.stageTransform }, v1: { cx: mView1.cx, cy: mView1.cy, vb: mView1.viewBox, st: mView1.stageTransform }, v2: { cx: mView2.cx, cy: mView2.cy, vb: mView2.viewBox, st: mView2.stageTransform }, want: { cx: mCxWant, cy: mCyWant }, back: { b0: mBack0, during: mCtxDuring, afterPan: mCtxAfterPan, recentered: mCtxRecentered }, stage: [mStageS0, mStageS1, mStageS2], term: { pt: mTermPt, board: mTermBoard, want: mTermL1, hit: mTermHit }, vbLog: mViewBoxLog, raf: mRafFired, touch: mApi.touchState() }));
+      mD.getElementById('m-ctx-cancel').click();
+      await sleep(60);
 
-      const mF1a = { x: mBlank.x, y: mBlank.y };
-      const mF2a = { x: Math.min(mFr.right - 30, mBlank.x + 64), y: Math.min(mFr.bottom - 30, mBlank.y + 26) };
-      const mF1b = { x: Math.max(mFr.left + 12, mF1a.x - 34), y: Math.max(mFr.top + 12, mF1a.y - 14) };
-      const mF2b = { x: Math.min(mFr.right - 12, mF2a.x + 46), y: Math.min(mFr.bottom - 12, mF2a.y + 18) };
+      const mFr2 = mD.getElementById('canvas-frame').getBoundingClientRect();
+      const mF1a = mFindBlank();
+      if (!mF1a) throw new Error('找不到可用于捏合的空白画布点');
+      const mF2a = { x: Math.min(mFr2.right - 30, mF1a.x + 64), y: Math.min(mFr2.bottom - 30, mF1a.y + 26) };
+      const mF1b = { x: Math.max(mFr2.left + 12, mF1a.x - 34), y: Math.max(mFr2.top + 12, mF1a.y - 14) };
+      const mF2b = { x: Math.min(mFr2.right - 12, mF2a.x + 46), y: Math.min(mFr2.bottom - 12, mF2a.y + 18) };
       const mViewP0 = mApi.boardView();
       const mScaleP0 = mApi.boardScale();
       mFire('pointerdown', mF1a.x, mF1a.y, 11, 1);
@@ -781,11 +837,14 @@
       mFire('pointerdown', mF2a.x, mF2a.y, 12, 1);
       await sleep(30);
       const mPinch0 = mApi.touchState();
+      let mPinchSched = null;
       for (let i = 1; i <= 4; i++) {
         const a = { x: mF1a.x + (mF1b.x - mF1a.x) * i / 4, y: mF1a.y + (mF1b.y - mF1a.y) * i / 4 };
         const b = { x: mF2a.x + (mF2b.x - mF2a.x) * i / 4, y: mF2a.y + (mF2b.y - mF2a.y) * i / 4 };
         mFire('pointermove', a.x, a.y, 11, 1); await sleep(16);
-        mFire('pointermove', b.x, b.y, 12, 1); await sleep(16);
+        mFire('pointermove', b.x, b.y, 12, 1);
+        if (i === 2) mPinchSched = mApi.gesturePreview();
+        await sleep(16);
       }
       await sleep(40); // 等最后一帧 rAF 写入 transform
       const mViewP1 = mApi.boardView();
@@ -793,7 +852,8 @@
       const mPinchMid = mApi.touchState();
       mFire('pointerup', mF1b.x, mF1b.y, 11, 0);
       await sleep(30);
-      const mAfterOne = { touch: mApi.touchState(), z: mApi.boardView().z, preview: mApi.gesturePreview() };
+      const mAfterOneView = mApi.boardView();
+      const mAfterOne = { touch: mApi.touchState(), z: mAfterOneView.z, stageTransform: mAfterOneView.stageTransform, preview: mApi.gesturePreview() };
       mFire('pointerup', mF2b.x, mF2b.y, 12, 0);
       await sleep(70);
       const mViewPEnd = mApi.boardView();
@@ -805,21 +865,25 @@
       // 手机端提交后把取景中心钳制在内容区 [x0,x1]×[y0,y1] 内：期望值同样按内容区钳制后再比对
       const pCxCl = Math.max(mViewP0.base.x0, Math.min(mViewP0.base.x1, pCxWant));
       const pCyCl = Math.max(mViewP0.base.y0, Math.min(mViewP0.base.y1, pCyWant));
-      check('手机端：双指捏合期间 rAF 合帧更新 GPU transform 放大预览（不改 viewBox），抬手一次性提交倍率与平移并清除 transform',
+      check('手机端：双指捏合期间 rAF 合帧只更新外层 #canvas-stage 的 transform 放大预览（viewBox 全程 0 变更），抬手保留 transform 提交倍率与平移，label 与提交倍率一致',
         mBefore2.mode === 'tap' && mBefore2.pointers === 1 && mPinch0.mode === 'pinch' && mPinch0.pointers === 2 &&
-        mPreviewP1.active === true && mPreviewP1.gesturing === true && /scale\(/.test(mPreviewP1.transform) &&
+        !!mPinchSched && mPinchSched.scheduler === 'raf' && mPinchSched.pendingRaf === true && mPinchSched.pendingTimer === false &&
+        mPreviewP1.active === true && mPreviewP1.gesturing === true && mPreviewP1.pendingTimer === false &&
+        /translate3d\(-?\d/.test(mPreviewP1.transform) && /scale\(/.test(mPreviewP1.transform) && mPreviewP1.transform === mViewP1.stageTransform && mPreviewP1.boardTransform === '' &&
+        mViewP1.stageTransform !== mViewP0.stageTransform &&
         mPreviewP1.z > mViewP0.z + 0.05 && Math.abs(mPreviewP1.s - pS) < 0.001 &&
-        mViewP1.viewBox === mViewP0.viewBox && Math.abs(mViewP1.z - mViewP0.z) < 0.001 && mPinchMid.mode === 'pinch' && mPinchMid.pointers === 2 &&
-        mAfterOne.touch.mode === 'pan' && mAfterOne.touch.pointers === 1 && Math.abs(mAfterOne.z - mViewP0.z) < 0.001 && mAfterOne.preview.active === true && mAfterOne.preview.gesturing === true &&
-        mPreviewPEnd.active === false && mPreviewPEnd.gesturing === false && mPreviewPEnd.transform === '' &&
+        mViewP1.viewBox === mViewP0.viewBox && mViewP1.viewBox === mFixedVb && Math.abs(mViewP1.z - mViewP0.z) < 0.001 && mPinchMid.mode === 'pinch' && mPinchMid.pointers === 2 &&
+        mAfterOne.touch.mode === 'pan' && mAfterOne.touch.pointers === 1 && Math.abs(mAfterOne.z - mViewP0.z) < 0.001 && mAfterOne.preview.active === true && mAfterOne.preview.gesturing === true && mAfterOne.preview.transform === mAfterOne.stageTransform &&
+        mPreviewPEnd.active === false && mPreviewPEnd.gesturing === false && /translate3d\(-?\d/.test(mPreviewPEnd.transform) && mPreviewPEnd.transform === mViewPEnd.stageTransform && mPreviewPEnd.boardTransform === '' &&
         mPinchEnd.touch.mode === 'idle' && mPinchEnd.touch.pointers === 0 && Math.abs(mPinchEnd.z - mPreviewP1.z) < 0.01 &&
-        Math.abs(mViewPEnd.cx - pCxCl) < 0.05 && Math.abs(mViewPEnd.cy - pCyCl) < 0.05 && mViewPEnd.viewBox !== mViewP0.viewBox &&
+        Math.abs(mViewPEnd.cx - pCxCl) < 0.05 && Math.abs(mViewPEnd.cy - pCyCl) < 0.05 && mViewPEnd.viewBox === mFixedVb && mViewPEnd.viewBox === mViewP0.viewBox &&
+        mViewPEnd.label === Math.round(mViewPEnd.z * 100) + '%' &&
         // 新规格：学习→考场使用独立接线桶——此前的 1 根学习接线留在学习桶，考场从 0 根开始
         mState().pendingTerminal == null && mState().wires.length === 0 && mState().examWireCounts['k31-04'] === 0 && mState().learningWireCounts['k31-04'] === 1,
-        JSON.stringify({ before2: mBefore2, pinch0: mPinch0, z0: mViewP0.z, scale0: mScaleP0, vP1: { z: mViewP1.z, vb: mViewP1.viewBox }, previewP1: mPreviewP1, mid: mPinchMid, afterOne: mAfterOne, previewEnd: mPreviewPEnd, end: mPinchEnd, endView: { cx: mViewPEnd.cx, cy: mViewPEnd.cy, vb: mViewPEnd.viewBox }, want: { cx: pCxWant, cy: pCyWant, cxCl: pCxCl, cyCl: pCyCl, base: mViewP0.base }, pending: mState().pendingTerminal, wires: mState().wires.length, ec: mState().examWireCounts, lc: mState().learningWireCounts }));
+        JSON.stringify({ pinchSched: mPinchSched, before2: mBefore2, pinch0: mPinch0, z0: mViewP0.z, scale0: mScaleP0, vP1: { z: mViewP1.z, vb: mViewP1.viewBox, st: mViewP1.stageTransform, st0: mViewP0.stageTransform }, previewP1: mPreviewP1, mid: mPinchMid, afterOne: mAfterOne, previewEnd: mPreviewPEnd, end: mPinchEnd, endView: { cx: mViewPEnd.cx, cy: mViewPEnd.cy, vb: mViewPEnd.viewBox, st: mViewPEnd.stageTransform, label: mViewPEnd.label }, want: { cx: pCxWant, cy: pCyWant, cxCl: pCxCl, cyCl: pCyCl, base: mViewP0.base }, pending: mState().pendingTerminal, wires: mState().wires.length, ec: mState().examWireCounts, lc: mState().learningWireCounts, vbLog: mViewBoxLog.length }));
 
-      // ⑥ 手机端 GPU 降载：SVG filter / 毛玻璃关闭，手势期间暂停动画并启用合成层
-      const mCss = mW.getComputedStyle.bind(mW);
+      // ⑥ 手机端 GPU 降载：SVG filter / 毛玻璃关闭；#canvas-stage 常驻 will-change / contain；手势期间只暂停动画
+      mViewObs.disconnect();
       const mGlowHost = mD.createElement('div'); mGlowHost.className = 'wire';
       mGlowHost.innerHTML = '<svg width="10" height="10"><line class="wire-glow" x1="0" y1="0" x2="10" y2="10"></line></svg>';
       mD.body.appendChild(mGlowHost);
@@ -833,19 +897,24 @@
       const mCompFilter = mCompLayer ? mCss(mCompLayer).filter : 'missing';
       const mRing = mD.createElement('div'); mRing.className = 'pending-ring'; mFrameEl.appendChild(mRing);
       const mPlayBefore = mCss(mRing).animationPlayState;
-      const mWillBefore = mCss(mBoardEl).willChange;
+      const mStageWillBefore = mCss(mStage).willChange;
+      const mBoardWillBefore = mCss(mBoardEl).willChange;
       mFrameEl.classList.add('is-gesturing');
       const mPlayDuring = mCss(mRing).animationPlayState;
-      const mWillDuring = mCss(mBoardEl).willChange;
+      const mStageWillDuring = mCss(mStage).willChange;
+      const mBoardWillDuring = mCss(mBoardEl).willChange;
       mFrameEl.classList.remove('is-gesturing');
       const mPlayAfter = mCss(mRing).animationPlayState;
-      const mWillAfter = mCss(mBoardEl).willChange;
+      const mStageWillAfter = mCss(mStage).willChange;
       mRing.remove();
-      check('手机端 GPU 降载：导线发光 filter 与器件 filter 关闭、顶栏 backdrop-filter 关闭；手势期间暂停脉冲环动画并给 #board 加 will-change，抬手恢复',
+      const mStageContain = mCss(mStage).contain, mStageOrigin = mCss(mStage).transformOrigin;
+      check('手机端 GPU 降载：导线发光 filter 与器件 filter 关闭、顶栏 backdrop-filter 关闭；#canvas-stage 常驻 will-change: transform / contain / transform-origin: 0 0（静止、手势中、抬手后不变），手势期间只暂停脉冲环动画',
         mGlowFilter === 'none' && mCompFilter === 'none' && (mTopBf === 'none' || mTopBf === '') &&
-        mWillBefore === 'auto' && /transform/.test(mWillDuring) && mWillAfter === 'auto' &&
-        mPlayBefore === 'running' && mPlayDuring === 'paused' && mPlayAfter === 'running',
-        JSON.stringify({ glowFilter: mGlowFilter, compFilter: mCompFilter, topBf: mTopBf, will: [mWillBefore, mWillDuring, mWillAfter], play: [mPlayBefore, mPlayDuring, mPlayAfter] }));
+        mStageWillBefore === 'transform' && mStageWillDuring === 'transform' && mStageWillAfter === 'transform' &&
+        mBoardWillBefore === 'auto' && mBoardWillDuring === 'auto' &&
+        mContainOk(mStageContain) && mStageOrigin === '0px 0px' &&
+        mPlayBefore === 'running' && mPlayDuring === 'paused' && mPlayAfter === 'running' && mViewBoxLog.length === 0,
+        JSON.stringify({ glowFilter: mGlowFilter, compFilter: mCompFilter, topBf: mTopBf, stageWill: [mStageWillBefore, mStageWillDuring, mStageWillAfter], boardWill: [mBoardWillBefore, mBoardWillDuring], contain: mStageContain, origin: mStageOrigin, play: [mPlayBefore, mPlayDuring, mPlayAfter], vbLog: mViewBoxLog.length, raf: mRafFired }));
     }
   } catch (err) {
     results.push({ name: '手机端专项异常', pass: false, detail: (err && err.stack ? err.stack : String(err)) });

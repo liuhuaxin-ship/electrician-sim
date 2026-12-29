@@ -914,8 +914,17 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
     position: relative; display: block; flex: 1 1 auto; min-height: 0; height: auto; overflow: hidden;
     padding: 0;
   }
-  .canvas-scroll { width: 100%; height: 100%; overflow: hidden; }
-  .canvas-inner { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+  .canvas-scroll { position: relative; width: 100%; height: 100%; overflow: hidden; }
+  /* v2.5 手机端画布舞台：外层 HTML 容器常驻 GPU transform（translate3d + scale），
+     #board 固定按 1 画板单位 = 1px 渲染完整 viewBox；尺寸由 JS 按当前科目画板写入，切桌面时清除 */
+  .canvas-inner {
+    position: absolute; left: 0; top: 0;
+    width: 2000px; height: 1600px;
+    display: block;
+    transform-origin: 0 0;
+    will-change: transform;
+    contain: layout style paint;
+  }
   #board {
     width: 100%; height: 100%; touch-action: none;
     -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
@@ -1178,8 +1187,7 @@ button:focus-visible, .wire-item:focus-visible, .side-tab:focus-visible { outlin
   /* 带电发光保留半透明宽描边（.wire-glow 自身 stroke），只去掉高开销 SVG filter */
   .wire .wire-glow { filter: none !important; }
   #layer-components, #layer-components * { filter: none !important; }
-  /* 手势期间：启用 transform 合成层并暂停脉冲 / 故障环动画，抬手恢复 */
-  .canvas-frame.is-gesturing #board { will-change: transform; }
+  /* 手势期间：仅暂停脉冲 / 故障环动画，抬手恢复；GPU 合成层由 #canvas-stage 常驻（不随手势开关） */
   .canvas-frame.is-gesturing .wire .wire-glow,
   .canvas-frame.is-gesturing .pending-ring,
   .canvas-frame.is-gesturing .fault-ring { animation-play-state: paused !important; }

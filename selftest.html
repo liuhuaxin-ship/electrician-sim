@@ -1101,6 +1101,69 @@ function publish() {
     const wantDeadline = (nowT - 5000) + 1800000;
     check('防作弊2-刷新恢复被篡改到远未来的 deadlineAt：剩余时间钳制不超过规定时长 1800，deadlineAt 钳回 startedAt+1800s 并写回持久化', e4s.mode === 'exam' && e4s.exam.active === true && e4s.exam.submitted === false && e4s.exam.durationSec === 1800 && e4s.exam.remainingSec <= 1800 && e4s.exam.remainingSec >= 1770 && e4ses.deadlineAt === wantDeadline && e4ses.startedAt === nowT - 5000 && !!e4saved && !!e4saved.examSessions && !!e4saved.examSessions['k31-04'] && e4saved.examSessions['k31-04'].deadlineAt === wantDeadline && e4saved.examSessions['k31-04'].remainingSec <= 1800, show({ exam: e4s.exam, ses: e4ses, savedSes: e4saved && e4saved.examSessions && e4saved.examSessions['k31-04'] }));
     e4.f.remove(); await sleep(80);
+
+    /* ---- v2.5 Part B：考场未交卷脱敏（getState().sim.warnings / fault 仅中性摘要）与 refRoutes() 返回 [] ---- */
+    // ① 学习模式 refRoutes 正常；切考场未交卷 refRoutes 为空；PE 被当作回线的 warning 未交卷隐藏、交卷恢复
+    localStorage.removeItem(KEY);
+    const f5 = await makeFrame('f5');
+    const f5LearnRoutes = f5.api.refRoutes();
+    const f5LearnMode = f5.api.getState().mode;
+    clickMode(f5.D, 'exam'); await sleep(140);
+    const f5ExamS0 = f5.api.getState();
+    const f5ExamRoutes0 = f5.api.refRoutes();
+    await wire(f5.api, 'PWR:L1', 'KM1:A1');
+    await wire(f5.api, 'PWR:PE', 'KM1:A2');
+    const f5Masked = f5.api.getState();
+    const f5MaskedRoutes = f5.api.refRoutes();
+    check('防作弊3-考场未交卷：学习模式 refRoutes() 非空；切考场后 refRoutes() 返回 []，PE 当回线产生的 warning 在 getState().sim.warnings 中脱敏为 []（fault 仍为 null）',
+      f5LearnMode === 'learning' && f5LearnRoutes.length > 0 && f5ExamS0.mode === 'exam' && f5ExamS0.exam.submitted === false && f5ExamRoutes0.length === 0 && f5MaskedRoutes.length === 0 &&
+      f5Masked.fault === null && f5Masked.sim && Array.isArray(f5Masked.sim.warnings) && f5Masked.sim.warnings.length === 0 && f5Masked.sim.shortCircuit === false,
+      show({ learn: { mode: f5LearnMode, n: f5LearnRoutes.length }, exam: f5ExamS0.exam, n0: f5ExamRoutes0.length, n1: f5MaskedRoutes.length, w: f5Masked.sim && f5Masked.sim.warnings, sc: f5Masked.sim && f5Masked.sim.shortCircuit, fault: f5Masked.fault }));
+    f5.api.submitExam('manual'); await sleep(140);
+    const f5After = f5.api.getState();
+    const f5AfterRoutes = f5.api.refRoutes();
+    check('防作弊3-交卷后恢复：getState().sim.warnings 重新返回 PE 回线诊断（KM1/pe-return/含 message），refRoutes() 恢复非空',
+      f5After.exam.submitted === true && f5After.sim && f5After.sim.warnings.length > 0 && f5After.sim.warnings.some(w => w.type === 'pe-return' && w.comp === 'KM1' && /PE/.test(w.message || '')) && f5AfterRoutes.length > 0 && f5AfterRoutes.every(r => r && Array.isArray(r.points) && r.points.length >= 2),
+      show({ exam: f5After.exam, w: f5After.sim && f5After.sim.warnings, routes: f5AfterRoutes.length }));
+    f5.f.remove(); await sleep(80);
+
+    // ② 相间短路 fault：未交卷仅 { label:'短路跳闸', trip }，无 message/wireIds；交卷恢复完整诊断
+    localStorage.removeItem(KEY);
+    const f6 = await makeFrame('f6');
+    clickMode(f6.D, 'exam'); await sleep(140);
+    await wire(f6.api, 'PWR:L1', 'PWR:L2');
+    const f6Masked = f6.api.getState();
+    const f6FaultKeys = f6Masked.fault ? Object.keys(f6Masked.fault).sort().join(',') : '';
+    check('防作弊3-考场未交卷短路：getState().fault 仅保留中性摘要 { label:"短路跳闸", trip }（不含 message/wireIds/其它定位字段），sim.warnings 为 []，refRoutes() 为 []',
+      f6Masked.mode === 'exam' && f6Masked.exam.submitted === false && !!f6Masked.fault && f6FaultKeys === 'label,trip' && f6Masked.fault.label === '短路跳闸' && !!f6Masked.fault.trip &&
+      f6Masked.fault.message === undefined && f6Masked.fault.wireIds === undefined && f6Masked.sim.shortCircuit === true && Array.isArray(f6Masked.sim.warnings) && f6Masked.sim.warnings.length === 0 && f6.api.refRoutes().length === 0,
+      show({ exam: f6Masked.exam, fault: f6Masked.fault, keys: f6FaultKeys, sc: f6Masked.sim.shortCircuit, w: f6Masked.sim.warnings, routes: f6.api.refRoutes().length }));
+    f6.api.submitExam('manual'); await sleep(140);
+    const f6After = f6.api.getState();
+    const f6AfterRoutes = f6.api.refRoutes();
+    check('防作弊3-交卷后恢复：getState().fault 返回完整诊断（label/message/wireIds/trip，message 含「短路跳闸」与定位文案），refRoutes() 恢复非空',
+      f6After.exam.submitted === true && !!f6After.fault && typeof f6After.fault.message === 'string' && /短路跳闸/.test(f6After.fault.message) && Array.isArray(f6After.fault.wireIds) && f6After.fault.wireIds.length >= 1 &&
+      f6After.fault.trip === f6Masked.fault.trip && f6Masked.fault.label === (f6After.fault.trip ? '短路跳闸' : '接线故障') && typeof f6After.fault.label === 'string' && f6After.fault.label !== f6Masked.fault.label && f6AfterRoutes.length > 0,
+      show({ exam: f6After.exam, fault: f6After.fault, masked: f6Masked.fault, routes: f6AfterRoutes.length }));
+    f6.f.remove(); await sleep(80);
+
+    // ③ 纯零-地混接（不跳闸）：未交卷 label 为中性「接线故障」；交卷恢复完整诊断
+    localStorage.removeItem(KEY);
+    const f7 = await makeFrame('f7');
+    clickMode(f7.D, 'exam'); await sleep(140);
+    await wire(f7.api, 'PWR:N', 'PWR:PE');
+    const f7Masked = f7.api.getState();
+    const f7FaultKeys = f7Masked.fault ? Object.keys(f7Masked.fault).sort().join(',') : '';
+    check('防作弊3-考场未交卷零地混接：getState().fault 仅 { label:"接线故障", trip:null }（不暴露故障类型「零地混接」与 message/wireIds），sim.warnings 为 []',
+      f7Masked.mode === 'exam' && f7Masked.exam.submitted === false && !!f7Masked.fault && f7FaultKeys === 'label,trip' && f7Masked.fault.label === '接线故障' && f7Masked.fault.trip === null &&
+      f7Masked.fault.message === undefined && f7Masked.fault.wireIds === undefined && f7Masked.sim.shortCircuit === true && Array.isArray(f7Masked.sim.warnings) && f7Masked.sim.warnings.length === 0 && f7.api.refRoutes().length === 0,
+      show({ exam: f7Masked.exam, fault: f7Masked.fault, keys: f7FaultKeys, sc: f7Masked.sim.shortCircuit, w: f7Masked.sim.warnings, routes: f7.api.refRoutes().length }));
+    f7.api.submitExam('manual'); await sleep(140);
+    const f7After = f7.api.getState();
+    check('防作弊3-交卷后恢复：零地混接 fault 返回真实 label（含「零地混接」）/message/wireIds，trip 保持 null',
+      f7After.exam.submitted === true && !!f7After.fault && /零-地混接/.test(f7After.fault.label || '') && f7After.fault.label !== f7Masked.fault.label && typeof f7After.fault.message === 'string' && /严禁零地混接/.test(f7After.fault.message) && Array.isArray(f7After.fault.wireIds) && f7After.fault.wireIds.length >= 1 && f7After.fault.trip === null,
+      show({ fault: f7After.fault, masked: f7Masked.fault }));
+    f7.f.remove(); await sleep(80);
   } catch (err) {
     results.push({ name: '防作弊异步用例运行异常', pass: false, detail: String(err && err.stack || err) });
   } finally {

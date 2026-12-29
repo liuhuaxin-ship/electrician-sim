@@ -65,6 +65,7 @@ const statusCount = $('status-count');
 const timerEl = $('timer');
 const timerChip = $('timer-chip');
 const canvasFrame = $('canvas-frame');
+const stageEl = $('canvas-stage'); // 手机端画布舞台：平移 / 缩放全部施加在它的常驻 GPU transform 上
 const tooltip = $('tooltip');
 const faultBanner = $('fault-banner');
 const toastStack = $('toast-stack');
@@ -304,11 +305,15 @@ function refreshFrameMetrics() {
   }
   frameRectCache.w = w; frameRectCache.h = h; frameRectCache.left = left; frameRectCache.top = top;
 }
-// 手机端手势预览状态：单指平移 / 双指捏合期间不改 viewBox，只累积 CSS transform 并 rAF 合帧写入 #board；
-// 抬手时把累计位移与倍率一次性提交回 boardView 并清除 transform（抬手后矢量清晰、点击坐标零偏移）
+// 手机端手势预览状态（v2.5）：单指平移 / 双指捏合期间与静止时都不改 #board 的 viewBox，
+// 只累积屏幕位移 tx/ty（相对画布帧中心）与倍率 s，rAF 合帧写入外层 #canvas-stage 的常驻 transform；
+// 抬手时把累计位移与倍率提交回 boardView 后由 renderBoardView() 重写同一条 stage transform（不清空、不重绘 viewBox）
+// tx/ty/s 语义：T(q) = s * q + t（q 为相对画布帧中心的屏幕偏移），与 applyGesturePreviewFrame 的 stage 变换等价
 const gesturePreview = {
   active: false, raf: 0, timer: 0, tx: 0, ty: 0, s: 1,
   z0: 1, cx0: 0, cy0: 0, w0: 0, h0: 0, scale0: 1, cx: 0, cy: 0, fw: 0, fh: 0,
+  labelZ: 1,   // 上次写入缩放百分比标签时的倍率（倍率变化 ≤1% 时不写 DOM）
+  mode: '',    // 当前合帧通道：'raf'（前台，严格对齐 VSync）| 'timer'（仅 document.hidden 兜底）
 };
 let spaceHeld = false;           // 空格按下：空格 + 左键拖拽平移
 let suppressBoardClickUntil = 0; // 平移结束后抑制一次 click，避免松手时误接线 / 误选
@@ -372,12 +377,45 @@ function updateZoomLabel(z = boardView.z) {
   if (btnZoomOut) btnZoomOut.disabled = z <= zmin + 0.001;
   if (btnZoomIn) btnZoomIn.disabled = z >= zmax - 0.001;
 }
+// 手机端外层舞台的绝对屏幕倍率（CSS px / 画板单位）：画布帧宽 × z ÷ 基准视口宽 = fw / (base.w / z)
+function mobileStageScale(z = boardView.z) {
+  const fw = frameRectCache.w, baseW = boardBase.w;
+  const s = fw > 0 && baseW > 0 ? fw * z / baseW : 0;
+  return s > 0 && Number.isFinite(s) ? s : (lastRenderedScale > 0 ? lastRenderedScale : 1);
+}
+// 手机端外层舞台的 transform：把画板点 (cx, cy) 映射到画布帧中心，1 画板单位 = s 屏幕像素（transform-origin: 0 0）
+function mobileStageTransform(z, cx, cy) {
+  const s = mobileStageScale(z);
+  const fw = frameRectCache.w, fh = frameRectCache.h;
+  const tx = fw / 2 - s * cx, ty = fh / 2 - s * cy;
+  return 'translate3d(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px,0) scale(' + s.toFixed(5) + ')';
+}
 function renderBoardView() {
   if (!BOARD) return;
   clampBoardCenter();
-  const vw = boardBase.w / boardView.z, vh = boardBase.h / boardView.z;
-  const vx = boardView.cx - vw / 2, vy = boardView.cy - vh / 2;
-  boardEl.setAttribute('viewBox', vx.toFixed(2) + ' ' + vy.toFixed(2) + ' ' + vw.toFixed(2) + ' ' + vh.toFixed(2));
+  if (isMobileBoardLayout()) {
+    // v2.5 手机端：<svg id="board"> 始终保持固定完整的 viewBox 与固定像素尺寸（1 画板单位 = 1px），
+    // 平移 / 缩放全部施加在外层 #canvas-stage 的常驻 transform 上；全程不修改 viewBox
+    const fixedVb = '0 0 ' + BOARD.width + ' ' + BOARD.height;
+    if (boardEl.getAttribute('viewBox') !== fixedVb) boardEl.setAttribute('viewBox', fixedVb);
+    if (stageEl) {
+      const wPx = BOARD.width + 'px', hPx = BOARD.height + 'px';
+      if (stageEl.style.width !== wPx) stageEl.style.width = wPx;
+      if (stageEl.style.height !== hPx) stageEl.style.height = hPx;
+      const tf = mobileStageTransform(boardView.z, boardView.cx, boardView.cy);
+      if (stageEl.style.transform !== tf) stageEl.style.transform = tf;
+    }
+  } else {
+    // 桌面端保持原 viewBox 方案；切回桌面时清除外层舞台的 transform 与固定像素尺寸
+    const vw = boardBase.w / boardView.z, vh = boardBase.h / boardView.z;
+    const vx = boardView.cx - vw / 2, vy = boardView.cy - vh / 2;
+    boardEl.setAttribute('viewBox', vx.toFixed(2) + ' ' + vy.toFixed(2) + ' ' + vw.toFixed(2) + ' ' + vh.toFixed(2));
+    if (stageEl) {
+      if (stageEl.style.transform) stageEl.style.transform = '';
+      if (stageEl.style.width) stageEl.style.width = '';
+      if (stageEl.style.height) stageEl.style.height = '';
+    }
+  }
   updateZoomLabel();
   refreshMobileCtxBack();
   syncOverlayScreenScale();
@@ -487,6 +525,7 @@ function cancelGesturePreviewFrame() {
     gp.raf = 0;
   }
   if (gp.timer) { clearTimeout(gp.timer); gp.timer = 0; }
+  gp.mode = '';
 }
 function beginGesturePreview() {
   if (!BOARD || gesturePreview.active) return;
@@ -499,15 +538,36 @@ function beginGesturePreview() {
   gp.scale0 = gp.fw > 0 && gp.w0 > 0 ? gp.fw / gp.w0 : boardScale();
   gp.cx = gp.fw / 2; gp.cy = gp.fh / 2;
   gp.tx = 0; gp.ty = 0; gp.s = 1;
+  gp.labelZ = gp.z0;
   gp.active = true;
   if (canvasFrame) canvasFrame.classList.add('is-gesturing');
-  if (boardEl) boardEl.style.willChange = 'transform';
+  // 注意：不在这里开关 #board / #canvas-stage 的 will-change —— 合成层由 #canvas-stage 常驻（CSS），
+  // 避免 iOS WebKit 每趟手势重建 / 销毁 GPU 纹理
+}
+// 手势预览累计状态 (tx, ty, s) → 外层舞台 transform：
+// 提交态把画板点 x 映射到屏幕 c + scale0*(x - cx0)；预览再绕画布帧中心施加 T(q)=s*q+t，合成为 c + t + s*scale0*(x - cx0)
+function gesturePreviewStageTransform(gp) {
+  const sAbs = gp.scale0 * gp.s;
+  const tx = gp.fw / 2 + gp.tx - sAbs * gp.cx0;
+  const ty = gp.fh / 2 + gp.ty - sAbs * gp.cy0;
+  return 'translate3d(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px,0) scale(' + sAbs.toFixed(5) + ')';
 }
 function applyGesturePreviewFrame() {
   const gp = gesturePreview;
-  if (!gp.active || !boardEl) return;
-  boardEl.style.transform = 'translate3d(' + gp.tx.toFixed(2) + 'px,' + gp.ty.toFixed(2) + 'px,0) scale(' + gp.s.toFixed(4) + ')';
-  updateZoomLabel(gp.z0 * gp.s);
+  if (!gp.active) return;
+  // 每帧只写外层舞台 transform（零其余 DOM 读写）；纯平移帧不调用 updateZoomLabel()
+  if (stageEl) {
+    const tf = gesturePreviewStageTransform(gp);
+    if (stageEl.style.transform !== tf) stageEl.style.transform = tf;
+  }
+  // 缩放百分比仅在倍率变化超过 1% 时更新；抬手 / 提交时由 renderBoardView() 无条件更新
+  const zCur = gp.z0 * gp.s;
+  if (gp.labelZ > 0 && Math.abs(zCur - gp.labelZ) / gp.labelZ > 0.01) {
+    gp.labelZ = zCur;
+    updateZoomLabel(zCur);
+  }
+  // 基于最新 (tx, ty, s) 刷新「回到端子」显隐（无 pendingTerminal 或结果未变时不写 DOM）
+  refreshMobileCtxBack();
 }
 function flushGesturePreviewFrame() {
   const gp = gesturePreview;
@@ -516,15 +576,26 @@ function flushGesturePreviewFrame() {
     gp.raf = 0;
   }
   if (gp.timer) { clearTimeout(gp.timer); gp.timer = 0; }
+  gp.mode = '';
   applyGesturePreviewFrame();
 }
 function scheduleGesturePreviewFrame() {
   const gp = gesturePreview;
   if (gp.raf || gp.timer) return; // 同一帧内多次 pointermove 合并为一次 transform 写入
-  const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
-  gp.raf = raf(flushGesturePreviewFrame);
-  // 兜底：后台标签页 / 隐藏 iframe 中 rAF 被节流时，用 16ms 定时器刷出最后一帧，避免预览停在旧位置
-  gp.timer = setTimeout(flushGesturePreviewFrame, 16);
+  if (typeof document !== 'undefined' && document.hidden) {
+    // 仅后台 / 隐藏页面（rAF 被浏览器暂停）才用 16ms 定时器兜底刷出预览
+    gp.mode = 'timer';
+    gp.timer = setTimeout(() => { gp.timer = 0; gp.mode = ''; applyGesturePreviewFrame(); }, 16);
+    return;
+  }
+  // 前台可见：只用 requestAnimationFrame 严格对齐 VSync，不再挂 setTimeout(16) 抢跑
+  if (typeof requestAnimationFrame === 'function') {
+    gp.mode = 'raf';
+    gp.raf = requestAnimationFrame(flushGesturePreviewFrame);
+  } else {
+    gp.mode = 'timer';
+    gp.timer = setTimeout(() => { gp.timer = 0; gp.mode = ''; applyGesturePreviewFrame(); }, 16);
+  }
 }
 function previewPanByPx(dx, dy) {
   if (!BOARD) return;
@@ -552,7 +623,8 @@ function previewZoomAt(factor, clientX, clientY) {
   gp.s = z1 / gp.z0;
   scheduleGesturePreviewFrame();
 }
-// 抬手 / 取消时：把预览累计的位移与倍率一次性提交回 boardView，清除 transform 后只渲染一次 viewBox
+// 抬手 / 取消时：把预览累计的位移与倍率提交回 boardView；不清空舞台 transform、不重绘 viewBox，
+// 由 renderBoardView() 按提交后的 (z, cx, cy) 重写出等价的一条 stage transform（视觉无跳变、无起手 / 抬手顿挫）
 function commitGesturePreview() {
   cancelGesturePreviewFrame();
   if (!gesturePreview.active) return false;
@@ -564,17 +636,13 @@ function commitGesturePreview() {
   const scale1 = gp.scale0 * sEff;
   if (scale1 > 0) {
     boardView.z = z1;
-    // 推导：预览把画板帧局部点 q 变为 q' = s*q + t；提交后 viewBox 视图中心 cx1 满足
-    // 同一画板点的屏幕位置不变 → cx1 = cx0 - tx / (scale0 * sEff)，cy1 同理
+    // 推导：预览把画板帧局部点 q 变为 q' = s*q + t；提交后视图中心 cx1 满足
+    // 同一画板点的屏幕位置不变 → cx1 = cx0 - tx / (scale0 * sEff)，cy1 同理（手机端随后按内容区钳制）
     boardView.cx = gp.cx0 - gp.tx / scale1;
     boardView.cy = gp.cy0 - gp.ty / scale1;
   }
-  if (boardEl) {
-    boardEl.style.transform = '';
-    boardEl.style.willChange = '';
-  }
   if (canvasFrame) canvasFrame.classList.remove('is-gesturing');
-  renderBoardView();
+  renderBoardView(); // 手机端：固定 viewBox + 重写 stage transform；桌面端（理论上不走手势）：viewBox
   return true;
 }
 function onBoardWheel(e) {
@@ -3183,27 +3251,50 @@ function renderMobileCtx() {
   }
   mobileCtx.classList.toggle('is-shown', !!(pend || sel));
 }
-// 纯计算端子是否在当前画布帧可视范围内：用缓存帧尺寸/位置 + boardScale() + boardView 推出屏幕坐标，
-// 不再在 renderBoardView → refreshMobileCtxBack 路径上同步调用 getScreenCTM()/getBoundingClientRect()
-function terminalInViewport(id) {
+// 纯计算端子在画布帧内的屏幕位置：手势预览中按最新 (tx, ty, s) 推屏幕坐标，静止时用缓存帧尺寸/位置
+// + boardScale() + boardView 推出；全程不调用 getScreenCTM()/getBoundingClientRect()
+function terminalScreenInfo(id) {
   const t = TERMINALS[id];
-  if (!t || !BOARD) return false;
+  if (!t || !BOARD) return null;
   const fw = frameRectCache.w, fh = frameRectCache.h;
-  if (!fw || !fh) return false;
+  if (!fw || !fh) return null;
+  const gp = gesturePreview;
+  if (gp.active && gp.fw > 0 && gp.fh > 0) {
+    // 与 gesturePreviewStageTransform 等价：screen = c + t + s*scale0*(x - cx0)
+    const sP = gp.scale0 * gp.s;
+    return {
+      fw: gp.fw, fh: gp.fh,
+      sx: frameRectCache.left + gp.fw / 2 + gp.tx + sP * (t.x - gp.cx0),
+      sy: frameRectCache.top + gp.fh / 2 + gp.ty + sP * (t.y - gp.cy0),
+    };
+  }
+  // 用外层舞台 transform 的同一公式：screen = fw/2 + s*(x - cx)（手机端 stage / 桌面端 viewBox 同构）
   const s = boardScale();
-  const vw = boardBase.w / boardView.z, vh = boardBase.h / boardView.z;
-  const vx = boardView.cx - vw / 2, vy = boardView.cy - vh / 2;
-  const sx = frameRectCache.left + (t.x - vx) * s;
-  const sy = frameRectCache.top + (t.y - vy) * s;
+  const vw = boardBase.w / boardView.z;
+  const vx = boardView.cx - vw / 2;
+  const vy = boardView.cy - boardBase.h / boardView.z / 2;
+  return {
+    fw, fh,
+    sx: frameRectCache.left + (t.x - vx) * s,
+    sy: frameRectCache.top + (t.y - vy) * s,
+  };
+}
+function terminalInViewport(id) {
+  const p = terminalScreenInfo(id);
+  if (!p) return false;
   const pad = 16;
   const insetL = isMobileLandscape() ? 46 : 0, insetR = isMobileLandscape() ? 52 : 0;
-  return sx >= frameRectCache.left + insetL + pad && sx <= frameRectCache.left + fw - insetR - pad
-    && sy >= frameRectCache.top + pad && sy <= frameRectCache.top + fh - pad;
+  return p.sx >= frameRectCache.left + insetL + pad && p.sx <= frameRectCache.left + p.fw - insetR - pad
+    && p.sy >= frameRectCache.top + pad && p.sy <= frameRectCache.top + p.fh - pad;
 }
 function refreshMobileCtxBack() {
   if (!mCtxBack) return;
-  if (!isMobileBoardLayout() || !state.pendingTerminal || !TERMINALS[state.pendingTerminal]) { mCtxBack.hidden = true; return; }
-  mCtxBack.hidden = terminalInViewport(state.pendingTerminal);
+  let hide = true;
+  if (isMobileBoardLayout() && state.pendingTerminal && TERMINALS[state.pendingTerminal]) {
+    hide = terminalInViewport(state.pendingTerminal);
+  }
+  // 仅在结果变化时写 DOM（手势纯平移帧在端子仍在 / 仍在视口外时零 DOM 写入）
+  if (mCtxBack.hidden !== hide) mCtxBack.hidden = hide;
 }
 function centerBoardOnTerminal(id) {
   const t = TERMINALS[id];
@@ -4059,6 +4150,9 @@ window.__elecSim = {
   getState: () => {
     // 考场防作弊：未交卷时锁定逐条错误明细，只保留分数与统计，交卷后才解锁供复盘
     const checkDetailsLocked = isExam() && !examSession.submitted;
+    // v2.5：考场未交卷时 fault 仅保留中性摘要（label + trip，清空 message 定位文案与 wireIds），warnings 返回 []；
+    // 交卷解锁后恢复完整诊断信息；学习模式始终完整返回
+    const faultMasked = checkDetailsLocked && !!state.fault;
     return {
     mode: state.mode, taskId: state.taskId, selectedColor: state.selectedColor,
     showRef: state.showRef, sideTab: state.sideTab, sideCollapsed: !!state.sideCollapsed,
@@ -4083,9 +4177,11 @@ window.__elecSim = {
       motor: { running: state.sim.motor.running, direction: state.sim.motor.direction, phaseLoss: state.sim.motor.phaseLoss, current: state.sim.motor.current, rpm: state.sim.motor.rpm },
       liveWireIds: state.sim.liveWireIds,
       race: state.sim.race || null,
-      warnings: (state.sim.warnings || []).map(w => ({ type: w.type, comp: w.comp, voltage: w.voltage, rated: w.rated, message: w.message })),
+      warnings: checkDetailsLocked ? [] : (state.sim.warnings || []).map(w => ({ type: w.type, comp: w.comp, voltage: w.voltage, rated: w.rated, message: w.message })),
     } : null,
-    fault: state.fault ? { label: state.fault.label, message: state.fault.message, wireIds: state.fault.wireIds, trip: state.fault.trip } : null,
+    fault: state.fault ? (faultMasked
+      ? { label: state.fault.trip ? '短路跳闸' : '接线故障', trip: state.fault.trip }
+      : { label: state.fault.label, message: state.fault.message, wireIds: state.fault.wireIds, trip: state.fault.trip }) : null,
     selectedWireId: state.selectedWireId, pendingTerminal: state.pendingTerminal,
     check: state.checkResult ? {
       score: state.checkResult.result.score, passed: state.checkResult.result.passed,
@@ -4167,6 +4263,8 @@ window.__elecSim = {
     return out;
   },
   refRoutes: () => {
+    // v2.5：考场模式且未交卷时禁止通过控制台读出参考接线路由（交卷解锁 / 学习模式恢复正常返回）
+    if (isExam() && !examSession.submitted) return [];
     const task = currentTask();
     const m = getRefRoutes(task);
     const byId = new Map(task.refWires.map(w => [w.id, w]));
@@ -4182,6 +4280,8 @@ window.__elecSim = {
     z: boardView.z, cx: boardView.cx, cy: boardView.cy,
     label: zoomLabel ? zoomLabel.textContent : '',
     viewBox: boardEl.getAttribute('viewBox'),
+    mobile: isMobileBoardLayout(),
+    stageTransform: stageEl ? stageEl.style.transform : '',
     base: { x: boardBase.x, y: boardBase.y, w: boardBase.w, h: boardBase.h, x0: boardBase.x0, y0: boardBase.y0, x1: boardBase.x1, y1: boardBase.y1 },
   }),
   clientToBoard: (x, y) => clientToBoard(x, y),
@@ -4216,14 +4316,20 @@ window.__elecSim = {
   mobileCandidates: () => (mCandidates && !mCandidates.hidden ? { ids: mCandidates.dataset.ids || '', shown: true } : { ids: '', shown: false }),
   boardScale: () => boardScale(),
   overlayK: () => overlayK(),
-  // 仅用于自动化：读取手势预览态（rAF 合帧的 transform 与累计位移/倍率；抬手后 active=false 且 transform 清空）
+  // 仅用于自动化：读取手势预览态（rAF 合帧写入外层 #canvas-stage 的 transform 与累计位移/倍率；
+  // 抬手后 active=false，但 stage transform 保留为提交后的视图、viewBox 不变；scheduler 标明合帧通道 raf/timer）
   gesturePreview: () => ({
     active: gesturePreview.active,
     gesturing: !!(canvasFrame && canvasFrame.classList.contains('is-gesturing')),
     tx: gesturePreview.tx, ty: gesturePreview.ty, s: gesturePreview.s,
     z: gesturePreview.z0 * gesturePreview.s,
-    transform: boardEl ? boardEl.style.transform : '',
-    willChange: boardEl ? boardEl.style.willChange : '',
+    scheduler: gesturePreview.mode,
+    pendingRaf: !!gesturePreview.raf, pendingTimer: !!gesturePreview.timer,
+    transform: stageEl ? stageEl.style.transform : '',
+    stageTransform: stageEl ? stageEl.style.transform : '',
+    boardTransform: boardEl ? boardEl.style.transform : '',
+    willChange: stageEl ? stageEl.style.willChange : '',
+    viewBox: boardEl ? boardEl.getAttribute('viewBox') : '',
   }),
   hitTest: (clientX, clientY) => {
     const cands = mobileTerminalCandsAt(clientX, clientY);
