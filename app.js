@@ -1,4 +1,4 @@
-// app.js — 高压电工实操台（多科目考证练习）：状态、渲染、交互与仿真驱动
+// app.js — 电工实操台（多科目考证练习）：状态、渲染、交互与仿真驱动
 import { WIRE_COLORS, WIRE_COLOR_BY_KEY, kindLabel } from './components.js';
 import { getLayout } from './layouts.js';
 import { Router, pointsToPath, midpointOfPolyline } from './router.js';
