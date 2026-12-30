@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <meta name="description" content="高压电工实操台 · 多科目考证练习：K31-01 低压配电箱、K31-02 单相电能表带照明、K31-03 电动机单向连续运转（带点动）、K31-04 电动机带电流互感器、K31-05 电动机正反转，共 5 道真题接线模拟；左主回路 / 右控制回路图纸对应布局，直角自动布线、实时电路仿真与国标线色评分。">
   <title>高压电工实操台 · 多科目考证练习</title>
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=2.6">
 </head>
 <body>
 <div id="app" class="app" data-mode="learning">
@@ -251,6 +251,27 @@
   </div>
 </div>
 
-<script type="module" src="./app.js"></script>
+<!-- v2.6：静态资源版本查询串 + importmap，避免更新后手机浏览器强缓存旧文件；各 JS 内 import 路径保持不变 -->
+<script type="importmap">
+{
+  "imports": {
+    "./components.js": "./components.js?v=2.6",
+    "./layouts.js": "./layouts.js?v=2.6",
+    "./extra-layouts.js": "./extra-layouts.js?v=2.6",
+    "./router.js": "./router.js?v=2.6",
+    "./sim-engine.js": "./sim-engine.js?v=2.6",
+    "./tasks.js": "./tasks.js?v=2.6",
+    "./ref-schematics.js": "./ref-schematics.js?v=2.6",
+    "./ref-kit.js": "./ref-kit.js?v=2.6",
+    "./ref-k3101.js": "./ref-k3101.js?v=2.6",
+    "./ref-k3102.js": "./ref-k3102.js?v=2.6",
+    "./ref-k3103.js": "./ref-k3103.js?v=2.6",
+    "./ref-k3104.js": "./ref-k3104.js?v=2.6",
+    "./ref-k3105.js": "./ref-k3105.js?v=2.6",
+    "./exam-session.js": "./exam-session.js?v=2.6"
+  }
+}
+</script>
+<script type="module" src="./app.js?v=2.6"></script>
 </body>
 </html>
