@@ -41,7 +41,7 @@ python -m http.server 8000
 
 然后打开 http://localhost:8000 。不要直接双击 `index.html`，浏览器会拦 ES 模块。Windows 也可以用仓库里的 `启动实操台.bat`。
 
-技术上就是 HTML/CSS/原生 JavaScript + SVG，没有框架、没有打包器、没有外部字体和接口。规格细节见 [SPEC.md](SPEC.md)。
+技术上就是 HTML/CSS/原生 JavaScript + SVG，没有框架、没有打包器、没有外部字体和接口。规格细节见 [SPEC.md](docs/SPEC.md)。
 
 ## 说明
 
