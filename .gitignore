@@ -1,5 +1,5 @@
-artifacts/*.png
-artifacts/*.html
+artifacts/
+jpg/
 *.log
 .DS_Store
 Thumbs.db
@@ -8,4 +8,3 @@ desktop.ini
 .idea/
 _measure.html
 _measure.ps1
-jpg/_k3104_*.png
